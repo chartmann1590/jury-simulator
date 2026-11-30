@@ -9,7 +9,15 @@ data class AIJuror(
     val age: Int = 30,
     val hiddenBias: String = "None",
     val avatarId: Int = 0,
-    var currentVote: VoteChoice? = null
+    var currentVote: VoteChoice? = null,
+    /**
+     * The juror's CURRENT position, -100 (certain not guilty) to +100
+     * (certain guilty). Unlike [initialLeaning], this evolves as the
+     * player persuades the juror — see util/StanceEngine.
+     */
+    var stanceScore: Int = 0,
+    /** What would change this juror's mind, in their own words. */
+    var stanceNote: String = ""
 )
 
 enum class JurorLeaning {

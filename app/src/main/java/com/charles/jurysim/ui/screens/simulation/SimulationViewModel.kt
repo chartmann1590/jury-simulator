@@ -12,9 +12,12 @@ import com.charles.jurysim.data.model.VoteChoice
 import com.charles.jurysim.data.llm.LlmEngine
 import com.charles.jurysim.data.repository.CaseHistoryRepository
 import com.charles.jurysim.data.repository.PreferencesRepository
+import com.charles.jurysim.util.CaseFactory
 import com.charles.jurysim.util.Constants
 import com.charles.jurysim.util.ContentFilter
 import com.charles.jurysim.util.PromptTemplates
+import com.charles.jurysim.util.StanceEngine
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,6 +42,16 @@ class SimulationViewModel(
 
     private var voirDireQuestionCount = 0
     private var lastFailedOperation: (suspend () -> Unit)? = null
+
+    /**
+     * App-side charge selection (shuffle-bag over the allowlist). The
+     * charge is chosen here — never by the model — so consecutive cases
+     * actually vary instead of repeating the model's modal case.
+     */
+    private val chargeDeck = CaseFactory.ChargeDeck(PromptTemplates.ALLOWED_CHARGES)
+
+    /** In-flight stance assessments; voting waits for these to settle. */
+    private val stanceJobs = mutableListOf<Job>()
     private var jurorProfile: com.charles.jurysim.data.model.JurorProfile? = null
     private var trialMessages: List<Message> = emptyList()
     private var judgeProfile: JudgeProfile? = null
@@ -99,17 +112,39 @@ class SimulationViewModel(
             judgeVoiceSeed = judgeProfile?.voiceSeed ?: 0
         )
 
-        val prompt = PromptTemplates.generateCase()
+        // The app picks the charge and scenario seeds; the model only
+        // writes the case around them (see CaseFactory).
+        val charge = chargeDeck.next()
+        val setting = CaseFactory.randomSetting()
+        val defendantContext = CaseFactory.randomDefendantContext()
+
+        val prompt = PromptTemplates.generateCase(charge, setting, defendantContext)
         val result = generateChecked(prompt)
 
-        result.onSuccess { response ->
-            parseCase(response)
-        }.onFailure { error ->
-            lastFailedOperation = { generateCase() }
-            _state.value = _state.value.copy(
-                isLoading = false,
-                error = error.message
-            )
+        result.fold(
+            onSuccess = { response ->
+                parseCase(response)
+            },
+            onFailure = { error ->
+                lastFailedOperation = { generateCase() }
+                _state.value = _state.value.copy(
+                    isLoading = false,
+                    error = error.message
+                )
+                return
+            }
+        )
+
+        if (!CaseFactory.matchesCharge(_state.value.charges, charge)) {
+            // The model drifted from the assigned charge: regenerate once
+            // with the same fixed facts, and if it still drifts, keep the
+            // generated story but label it with the assigned charge (the
+            // story was written under the constraint).
+            val retry = generateChecked(prompt)
+            retry.onSuccess { retryResponse -> parseCase(retryResponse) }
+            if (!CaseFactory.matchesCharge(_state.value.charges, charge)) {
+                _state.value = _state.value.copy(charges = charge)
+            }
         }
     }
 
@@ -546,6 +581,7 @@ class SimulationViewModel(
                     messages = _state.value.messages + message,
                     isLoading = false
                 )
+                assessDeliberationSpeakers(userInput, response)
             }.onFailure { error ->
                 lastFailedOperation = {
                     // Remove the user message we just added since we're going to retry
@@ -722,7 +758,8 @@ class SimulationViewModel(
                 jurorOccupation = juror.occupation,
                 jurorPersonality = juror.personality,
                 jurorHiddenBias = juror.hiddenBias,
-                jurorLeaning = juror.initialLeaning.name,
+                jurorStance = StanceEngine.description(juror.stanceScore),
+                jurorStanceNote = juror.stanceNote,
                 caseDescription = _state.value.caseDescription,
                 defendantName = _state.value.defendantName,
                 charges = _state.value.charges,
@@ -743,6 +780,12 @@ class SimulationViewModel(
                     jurorConversations = _state.value.jurorConversations + (jurorId to finalConversation),
                     isLoading = false
                 )
+                // Persuasion is stateful: fold this exchange into the
+                // juror's tracked stance so it survives to the vote.
+                assessJurorStance(
+                    jurorId,
+                    "You: $userInput\n${juror.name}: ${response.trim()}"
+                )
             }.onFailure { error ->
                 _state.value = _state.value.copy(
                     isLoading = false,
@@ -754,6 +797,75 @@ class SimulationViewModel(
 
     fun setCurrentJurorChat(jurorId: Int) {
         _state.value = _state.value.copy(currentJurorChatId = jurorId)
+    }
+
+    /**
+     * Re-assesses one juror's stance after an exchange, judged against the
+     * standard that juror stated themselves (see StanceEngine). Runs as a
+     * tracked background job; collectVotes() waits for these to settle so
+     * a vote never races a persuasion update.
+     */
+    private fun assessJurorStance(jurorId: Int, exchange: String) {
+        val job = viewModelScope.launch {
+            val juror = _state.value.aiJurors.find { it.id == jurorId } ?: return@launch
+            val prompt = PromptTemplates.jurorStanceAssessment(
+                jurorName = juror.name,
+                jurorPersonality = juror.personality,
+                jurorHiddenBias = juror.hiddenBias,
+                currentScore = juror.stanceScore,
+                currentNote = juror.stanceNote,
+                caseDescription = _state.value.caseDescription,
+                charges = _state.value.charges,
+                exchange = exchange
+            )
+            generateChecked(prompt).onSuccess { response ->
+                val (assessed, note) = StanceEngine.parseAssessment(response) ?: return@onSuccess
+                updateJurorStance(
+                    jurorId = jurorId,
+                    score = StanceEngine.applyAssessment(juror.stanceScore, assessed),
+                    note = note.ifBlank { juror.stanceNote }
+                )
+            }
+        }
+        stanceJobs.add(job)
+    }
+
+    private fun updateJurorStance(jurorId: Int, score: Int, note: String) {
+        _state.value = _state.value.copy(
+            aiJurors = _state.value.aiJurors.map { juror ->
+                if (juror.id == jurorId) {
+                    juror.apply {
+                        stanceScore = score
+                        stanceNote = note
+                    }
+                } else {
+                    juror
+                }
+            }
+        )
+    }
+
+    /**
+     * After a group deliberation exchange, re-assess the jurors who spoke
+     * in the generated reply — they are the ones reacting to the player's
+     * argument.
+     */
+    private fun assessDeliberationSpeakers(userInput: String, response: String) {
+        val jurorsByName = _state.value.aiJurors.associateBy { it.name }
+        val spokenLines = mutableMapOf<String, MutableList<String>>()
+        response.lineSequence().forEach { line ->
+            val speaker = line.substringBefore(":", "").trim()
+            if (speaker in jurorsByName) {
+                spokenLines.getOrPut(speaker) { mutableListOf() }.add(line.trim())
+            }
+        }
+        spokenLines.entries.take(3).forEach { (name, lines) ->
+            val juror = jurorsByName[name] ?: return@forEach
+            assessJurorStance(
+                juror.id,
+                "You (in the jury room): $userInput\n${lines.joinToString("\n")}"
+            )
+        }
     }
 
     // Start voting process
@@ -770,21 +882,35 @@ class SimulationViewModel(
     }
 
     private suspend fun collectVotes() {
+        // Let any in-flight persuasion updates land before votes are cast.
+        stanceJobs.toList().forEach { it.join() }
+        stanceJobs.clear()
+
         val votes = mutableMapOf<Int, VoteChoice>()
-        val deliberationSummary = _state.value.messages.takeLast(10).joinToString("\n") {
+        val deliberationSummary = _state.value.messages.takeLast(20).joinToString("\n") {
             "${it.speaker ?: "Unknown"}: ${it.content}"
         }
 
         for (juror in _state.value.aiJurors) {
+            val oneToOne = _state.value.jurorConversations[juror.id]
+                ?.takeLast(8)
+                ?.joinToString("\n") {
+                    "${if (it.isUser) "You" else juror.name}: ${it.content}"
+                }
+                ?: "None — you have not spoken privately with the user."
+
             val prompt = PromptTemplates.jurorVote(
                 jurorName = juror.name,
                 jurorPersonality = juror.personality,
                 jurorHiddenBias = juror.hiddenBias,
-                jurorLeaning = juror.initialLeaning.name,
+                stanceScore = juror.stanceScore,
+                stanceNote = juror.stanceNote,
+                previousVote = juror.currentVote?.name,
                 caseDescription = _state.value.caseDescription,
                 defendantName = _state.value.defendantName,
                 charges = _state.value.charges,
                 deliberationSummary = deliberationSummary,
+                oneToOneSummary = oneToOne,
                 votingRound = _state.value.currentVotingRound
             )
 
@@ -799,12 +925,33 @@ class SimulationViewModel(
                 }
                 votes[juror.id] = vote
             }.onFailure {
-                // Default to juror's leaning if vote fails
-                votes[juror.id] = when (juror.initialLeaning) {
-                    JurorLeaning.LEANING_GUILTY -> VoteChoice.GUILTY
-                    JurorLeaning.LEANING_NOT_GUILTY -> VoteChoice.NOT_GUILTY
-                    JurorLeaning.UNDECIDED -> if (Math.random() > 0.5) VoteChoice.GUILTY else VoteChoice.NOT_GUILTY
+                // Fall back to the juror's tracked stance, then their
+                // initial leaning, if the vote generation fails.
+                votes[juror.id] = when {
+                    juror.stanceScore >= 10 -> VoteChoice.GUILTY
+                    juror.stanceScore <= -10 -> VoteChoice.NOT_GUILTY
+                    else -> when (juror.initialLeaning) {
+                        JurorLeaning.LEANING_GUILTY -> VoteChoice.GUILTY
+                        JurorLeaning.LEANING_NOT_GUILTY -> VoteChoice.NOT_GUILTY
+                        JurorLeaning.UNDECIDED -> if (Math.random() > 0.5) VoteChoice.GUILTY else VoteChoice.NOT_GUILTY
+                    }
                 }
+            }
+
+            // Persist the vote and keep the juror's stance consistent
+            // with it, so the next round starts from where they landed.
+            val castVote = votes[juror.id]
+            if (castVote != null) {
+                updateJurorStance(
+                    jurorId = juror.id,
+                    score = StanceEngine.anchorAfterVote(juror.stanceScore, castVote),
+                    note = juror.stanceNote
+                )
+                _state.value = _state.value.copy(
+                    aiJurors = _state.value.aiJurors.map {
+                        if (it.id == juror.id) it.apply { currentVote = castVote } else it
+                    }
+                )
             }
         }
 

@@ -24,7 +24,12 @@ internal object JurorParsing {
             val leaning = parseLeaning(match.groupValues[7])
             val avatarId = (id % 10) + 1
 
-            jurors.add(AIJuror(id, name, occupation, personality, leaning, age, hiddenBias, avatarId))
+            jurors.add(
+                AIJuror(id, name, occupation, personality, leaning, age, hiddenBias, avatarId).apply {
+                    stanceScore = com.charles.jurysim.util.StanceEngine.initialScore(leaning)
+                    stanceNote = com.charles.jurysim.util.StanceEngine.defaultNote(leaning)
+                }
+            )
         }
 
         while (jurors.size < EXPECTED_JUROR_COUNT) {
@@ -55,5 +60,10 @@ internal object JurorParsing {
         AIJuror(9, "Nancy Davis", "Restaurant Owner", "Business-minded and skeptical", JurorLeaning.LEANING_NOT_GUILTY, 48, "Was sued frivolously once", 9),
         AIJuror(10, "Michael Anderson", "College Professor", "Intellectual and questioning", JurorLeaning.UNDECIDED, 60, "Overanalyzes semantic details", 10),
         AIJuror(11, "Jennifer Martinez", "Stay-at-home Parent", "Protective and community-focused", JurorLeaning.LEANING_GUILTY, 33, "Worried about neighborhood safety", 1)
-    )
+    ).map { juror ->
+        juror.apply {
+            stanceScore = com.charles.jurysim.util.StanceEngine.initialScore(initialLeaning)
+            stanceNote = com.charles.jurysim.util.StanceEngine.defaultNote(initialLeaning)
+        }
+    }
 }
