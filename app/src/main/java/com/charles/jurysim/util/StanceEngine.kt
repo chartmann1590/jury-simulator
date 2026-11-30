@@ -30,7 +30,7 @@ object StanceEngine {
     const val MAX_SCORE = 100
 
     /** Largest stance change a single assessed exchange may produce. */
-    const val MAX_ASSESSMENT_SHIFT = 40
+    const val MAX_ASSESSMENT_SHIFT = 50
 
     fun initialScore(leaning: JurorLeaning, random: Random = Random.Default): Int = when (leaning) {
         JurorLeaning.LEANING_GUILTY -> random.nextInt(45, 66)

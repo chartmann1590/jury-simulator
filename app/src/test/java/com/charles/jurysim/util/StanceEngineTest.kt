@@ -45,10 +45,10 @@ class StanceEngineTest {
 
     @Test
     fun `a single assessment cannot flip a juror outright`() {
-        // A firm holdout at -80 assessed at +90 moves at most +40.
-        assertEquals(-40, StanceEngine.applyAssessment(-80, 90))
+        // A firm holdout at -80 assessed at +90 moves at most +50.
+        assertEquals(-30, StanceEngine.applyAssessment(-80, 90))
         // And the other direction.
-        assertEquals(40, StanceEngine.applyAssessment(80, -90))
+        assertEquals(30, StanceEngine.applyAssessment(80, -90))
     }
 
     @Test

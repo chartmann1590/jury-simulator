@@ -2,6 +2,7 @@ package com.charles.jurysim.ui.navigation
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -16,6 +17,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.charles.jurysim.JurySimApp
 import com.charles.jurysim.data.local.JurySimDatabase
+import com.charles.jurysim.data.model.TrialPhase
 import com.charles.jurysim.data.repository.CaseHistoryRepository
 import com.charles.jurysim.data.repository.PreferencesRepository
 import com.charles.jurysim.ui.ads.InterstitialAdController
@@ -71,6 +73,9 @@ fun JurySimNavGraph(
     val simulationViewModel = remember {
         SimulationViewModel(llmEngine, preferencesRepository, caseHistoryRepository)
     }
+    // Collected as Compose state (not .value reads) so the restore
+    // guards below can re-evaluate when the simulation state changes.
+    val simState by simulationViewModel.state.collectAsState()
     val historyViewModel = remember { HistoryViewModel(caseHistoryRepository) }
     val interstitialAdController = remember { InterstitialAdController(context) }
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -186,6 +191,19 @@ fun JurySimNavGraph(
         }
 
         composable(Screen.VoirDire.route) {
+            if (simState.caseTitle.isBlank() &&
+                simState.currentPhase == TrialPhase.SETUP &&
+                !simState.isLoading
+            ) {
+                // Process recreated mid-trial (force-stop / system kill
+                // behind an ad): the in-memory case is gone. Land on
+                // Home — a usable screen — instead of a broken flow.
+                navController.navigate(Screen.Home.route) {
+                    popUpTo(Screen.Home.route) { inclusive = true }
+                }
+                return@composable
+            }
+
             VoirDireScreen(
                 viewModel = simulationViewModel,
                 onSelected = {
@@ -198,6 +216,16 @@ fun JurySimNavGraph(
         }
 
         composable(Screen.JurySelected.route) {
+            if (simState.caseTitle.isBlank() &&
+                simState.currentPhase == TrialPhase.SETUP &&
+                !simState.isLoading
+            ) {
+                navController.navigate(Screen.Home.route) {
+                    popUpTo(Screen.Home.route) { inclusive = true }
+                }
+                return@composable
+            }
+
             if (!simulationViewModel.state.value.isJurySelected) {
                 navController.navigate(Screen.VoirDire.route) {
                     popUpTo(Screen.VoirDire.route) { inclusive = false }
@@ -216,6 +244,16 @@ fun JurySimNavGraph(
         }
 
         composable(Screen.JuryDismissed.route) {
+            if (simState.caseTitle.isBlank() &&
+                simState.currentPhase == TrialPhase.SETUP &&
+                !simState.isLoading
+            ) {
+                navController.navigate(Screen.Home.route) {
+                    popUpTo(Screen.Home.route) { inclusive = true }
+                }
+                return@composable
+            }
+
             if (!simulationViewModel.state.value.isJuryDismissed) {
                 navController.navigate(Screen.VoirDire.route) {
                     popUpTo(Screen.VoirDire.route) { inclusive = false }
@@ -235,6 +273,16 @@ fun JurySimNavGraph(
         }
 
         composable(Screen.Trial.route) {
+            if (simState.caseTitle.isBlank() &&
+                simState.currentPhase == TrialPhase.SETUP &&
+                !simState.isLoading
+            ) {
+                navController.navigate(Screen.Home.route) {
+                    popUpTo(Screen.Home.route) { inclusive = true }
+                }
+                return@composable
+            }
+
             if (!simulationViewModel.state.value.isJurySelected || simulationViewModel.state.value.isCaseClosed) {
                 navController.navigate(
                     if (simulationViewModel.state.value.isJuryDismissed) Screen.JuryDismissed.route else Screen.VoirDire.route
@@ -254,6 +302,16 @@ fun JurySimNavGraph(
         }
 
         composable(Screen.Deliberation.route) {
+            if (simState.caseTitle.isBlank() &&
+                simState.currentPhase == TrialPhase.SETUP &&
+                !simState.isLoading
+            ) {
+                navController.navigate(Screen.Home.route) {
+                    popUpTo(Screen.Home.route) { inclusive = true }
+                }
+                return@composable
+            }
+
             if (!simulationViewModel.state.value.isJurySelected || simulationViewModel.state.value.isCaseClosed) {
                 navController.navigate(
                     if (simulationViewModel.state.value.isJuryDismissed) Screen.JuryDismissed.route else Screen.VoirDire.route
@@ -272,6 +330,16 @@ fun JurySimNavGraph(
         }
 
         composable(Screen.Verdict.route) {
+            if (simState.caseTitle.isBlank() &&
+                simState.currentPhase == TrialPhase.SETUP &&
+                !simState.isLoading
+            ) {
+                navController.navigate(Screen.Home.route) {
+                    popUpTo(Screen.Home.route) { inclusive = true }
+                }
+                return@composable
+            }
+
             if (!simulationViewModel.state.value.isJurySelected || simulationViewModel.state.value.isCaseClosed) {
                 navController.navigate(
                     if (simulationViewModel.state.value.isJuryDismissed) Screen.JuryDismissed.route else Screen.VoirDire.route

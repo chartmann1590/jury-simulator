@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -32,6 +33,19 @@ fun IntroScreen(
     onContinue: () -> Unit
 ) {
     val state by viewModel.state.collectAsState()
+
+    // Self-heal after process death: if the app was killed mid-trial
+    // (force-stop, or the system reclaiming it behind an ad) the back
+    // stack can restore onto this screen backed by a fresh ViewModel
+    // whose state has no case at all — which used to render as a
+    // permanently blank "Setup" screen with empty cards. If there is
+    // no case, no load in flight, and no error to show, request one.
+    LaunchedEffect(state.caseTitle, state.isLoading, state.error) {
+        if (state.caseTitle.isBlank() && !state.isLoading && state.error == null) {
+            viewModel.initialize()
+        }
+    }
+
     val infiniteTransition = rememberInfiniteTransition(label = "gavel")
     val scale by infiniteTransition.animateFloat(
         initialValue = 1f,
@@ -105,6 +119,36 @@ fun IntroScreen(
 
                 Spacer(modifier = Modifier.height(24.dp))
 
+                if (state.error != null) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer
+                        )
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(
+                                text = "The case could not be generated.",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = state.error ?: "",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Button(onClick = { viewModel.retryLastOperation() }) {
+                                Text("Try Again")
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(24.dp))
+                }
+
                 InfoCard(
                     icon = Icons.Default.Person,
                     title = "Defendant",
@@ -149,6 +193,7 @@ fun IntroScreen(
 
                     Button(
                         onClick = onContinue,
+                        enabled = state.caseTitle.isNotBlank(),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 56.dp)
