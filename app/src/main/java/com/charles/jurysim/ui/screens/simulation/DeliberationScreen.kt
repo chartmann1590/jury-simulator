@@ -114,6 +114,16 @@ fun DeliberationScreen(
                         "Initial Leaning: ${currentJuror.initialLeaning.name.replace("LEANING_", "").replace("_", " ")}",
                         style = MaterialTheme.typography.labelSmall
                     )
+                    Text(
+                        "Current Position: ${com.charles.jurysim.util.StanceEngine.description(currentJuror.stanceScore)}",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                    if (currentJuror.stanceNote.isNotBlank()) {
+                        Text(
+                            "What would change their mind: \"${currentJuror.stanceNote}\"",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
                 }
             },
             confirmButton = {

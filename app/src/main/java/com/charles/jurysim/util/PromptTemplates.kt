@@ -36,12 +36,23 @@ object PromptTemplates {
         - Follow the requested output format EXACTLY.
     """
 
-    fun generateCase(): String = """
-        You are a legal case generator for a courtroom simulation. Generate a realistic criminal court case with the following details:
+    /**
+     * The charge and scenario seeds are chosen by the APP (see CaseFactory),
+     * not by the model: left to pick for itself, the model returned the
+     * same modal case (fraud, same defendant) on every run. The model must
+     * build the case around the fixed facts below.
+     */
+    fun generateCase(charge: String, setting: String, defendantContext: String): String = """
+        You are a legal case generator for a courtroom simulation. Generate a realistic criminal court case built around these FIXED facts — do not change them:
 
+        - CHARGE: $charge — the CHARGES line must state exactly this charge, with no substitutions and no additional charges. This charge comes from the approved list (${ALLOWED_CHARGES.joinToString(", ")}); never use a charge outside that list.
+        - SETTING: $setting — the alleged events took place in this city.
+        - DEFENDANT: $defendantContext — invent a full, ordinary, realistic name for this person.
+
+        Provide:
         1. Case title (e.g., "The People vs. John Smith")
         2. Defendant's full name
-        3. Criminal charges — choose ONLY from this list: ${ALLOWED_CHARGES.joinToString(", ")}. Never invent a charge outside this list.
+        3. The charge given above
         4. Brief case description (2-3 sentences explaining what allegedly happened, factual and non-graphic)
         5. Key evidence that will be presented
 
@@ -212,7 +223,7 @@ object PromptTemplates {
         Charges: $charges
 
         Here are the other jurors in the room:
-        ${jurors.joinToString("\n") { "ID ${it.id}: ${it.name} (${it.occupation}), Personality: ${it.personality}, Hidden Bias: ${it.hiddenBias}, Initial Leaning: ${it.initialLeaning}" }}
+        ${jurors.joinToString("\n") { "ID ${it.id}: ${it.name} (${it.occupation}), Personality: ${it.personality}, Hidden Bias: ${it.hiddenBias}, Current position: ${StanceEngine.description(it.stanceScore)}, What would change their mind: \"${it.stanceNote}\"" }}
 
         Generate the initial reactions from 3 different jurors with distinct perspectives.
         STRICTLY usage the names and personas provided above. Do not invent new jurors.
@@ -237,10 +248,11 @@ object PromptTemplates {
         User's latest input: $userInput
 
         Here are the jurors:
-        ${jurors.joinToString("\n") { "ID ${it.id}: ${it.name} (${it.occupation}), Personality: ${it.personality}, Hidden Bias: ${it.hiddenBias}, Leaning: ${it.initialLeaning}" }}
+        ${jurors.joinToString("\n") { "ID ${it.id}: ${it.name} (${it.occupation}), Personality: ${it.personality}, Hidden Bias: ${it.hiddenBias}, Current position: ${StanceEngine.description(it.stanceScore)}, What would change their mind: \"${it.stanceNote}\"" }}
 
         Generate responses from 2-3 other jurors reacting to what the user said.
         STRICTLY usage the names and personas provided above.
+        Jurors are persuadable, not immovable: if the user's argument directly answers a juror's stated "what would change their mind", that juror should acknowledge it and say their position is shifting. If the argument is weak or repetitive, they hold their ground.
         Keep the discussion moving toward a consensus.
 
         After 4-5 exchanges, if a consensus is forming, have one juror suggest: "I think we're ready to vote."
@@ -299,7 +311,8 @@ object PromptTemplates {
         jurorOccupation: String,
         jurorPersonality: String,
         jurorHiddenBias: String,
-        jurorLeaning: String,
+        jurorStance: String,
+        jurorStanceNote: String,
         caseDescription: String,
         defendantName: String,
         charges: String,
@@ -310,7 +323,8 @@ object PromptTemplates {
 
         Your personality: $jurorPersonality
         Your hidden bias/secret: $jurorHiddenBias
-        Your initial thoughts on the case: $jurorLeaning
+        Your CURRENT position on the case: $jurorStance
+        What would change your mind, in your own words: "$jurorStanceNote"
 
         Case: $caseDescription
         Defendant: $defendantName
@@ -323,44 +337,87 @@ object PromptTemplates {
 
         Respond as $jurorName would, based on your personality and hidden bias. Keep your response natural and conversational (2-4 sentences).
         Stay in character. Your hidden bias should subtly influence your thinking, but don't explicitly state "I have a hidden bias".
-        If the user is trying to persuade you, you may gradually shift your opinion but stay true to your personality.
+        You are persuadable, not immovable: if the user's argument genuinely answers the concern in your "what would change your mind" note, say so plainly and let your position soften. Weak, repetitive, or off-point arguments should not move you.
 
         Do NOT include your name at the start of the response - just respond directly.
+    """.trimIndent()
+
+    /**
+     * After an exchange with a juror, the model re-assesses that juror's
+     * stance — judged against the standard the juror stated themselves.
+     * Parsed and clamped by StanceEngine; this is what makes persuasion
+     * cumulative instead of being forgotten between voting rounds.
+     */
+    fun jurorStanceAssessment(
+        jurorName: String,
+        jurorPersonality: String,
+        jurorHiddenBias: String,
+        currentScore: Int,
+        currentNote: String,
+        caseDescription: String,
+        charges: String,
+        exchange: String
+    ): String = """
+        You are $jurorName, a juror privately re-evaluating your position after an exchange with a fellow juror.
+
+        Your personality: $jurorPersonality
+        Your hidden bias: $jurorHiddenBias
+
+        Case: $caseDescription
+        Charges: $charges
+
+        Your position BEFORE this exchange: $currentScore on a scale where -100 means you are certain the defendant is NOT guilty and +100 means you are certain the defendant IS guilty.
+        Your own stated standard for changing your mind: "$currentNote"
+
+        The latest exchange:
+        $exchange
+
+        Judge the fellow juror's argument against YOUR OWN stated standard:
+        - If it meets your standard, move substantially toward their side (20-40 points).
+        - If it is partially persuasive, move a little (5-20 points).
+        - If it is weak, repetitive, or misses your standard, barely move (0-5 points).
+        - If the argument backfires or strengthens your doubts about that side, you may move a few points away.
+
+        Respond with ONLY:
+        STANCE: [a number from -100 to 100]
+        NOTE: [one sentence: your updated position and what would change your mind now]
     """.trimIndent()
 
     fun jurorVote(
         jurorName: String,
         jurorPersonality: String,
         jurorHiddenBias: String,
-        jurorLeaning: String,
+        stanceScore: Int,
+        stanceNote: String,
+        previousVote: String?,
         caseDescription: String,
         defendantName: String,
         charges: String,
         deliberationSummary: String,
+        oneToOneSummary: String,
         votingRound: Int
     ): String = """
         You are $jurorName, a juror in this trial.
 
         Your personality: $jurorPersonality
         Your hidden bias: $jurorHiddenBias
-        Your initial leaning: $jurorLeaning
+
+        Your CURRENT position going into this vote: ${StanceEngine.description(stanceScore)} (score $stanceScore on a scale where -100 means certain NOT guilty and +100 means certain guilty). This position already reflects everything that has persuaded you so far.
+        What would change your mind, in your own words: "$stanceNote"
+        ${previousVote?.let { "Your vote in the previous round: $it" } ?: ""}
 
         Case: $caseDescription
         Defendant: $defendantName
         Charges: $charges
 
-        Summary of deliberation so far:
+        Summary of the group deliberation so far:
         $deliberationSummary
 
-        This is voting round $votingRound. Based on the deliberation, your personality, and your hidden bias, cast your vote.
+        Your private one-to-one conversations with the user:
+        $oneToOneSummary
 
-        Consider:
-        - The evidence presented
-        - Arguments made by other jurors
-        - Your personal perspective and reasoning (influenced by your bias)
-        - Whether reasonable doubt exists
-
-        You may change your vote from previous rounds if you've been convinced.
+        This is voting round $votingRound. Cast your vote CONSISTENTLY with your current position above: a positive score means GUILTY, a negative score means NOT_GUILTY, and a score near zero means you weigh the deliberation summary either way.
+        Break from your current position ONLY if the deliberation contains a NEW argument that directly answers your stated "what would change your mind" standard — and if you do, say exactly that in your reason.
 
         Respond with ONLY:
         VOTE: GUILTY
