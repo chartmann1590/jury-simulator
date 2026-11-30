@@ -2,6 +2,7 @@ package com.charles.jurysim.ui.navigation
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -72,6 +73,9 @@ fun JurySimNavGraph(
     val simulationViewModel = remember {
         SimulationViewModel(llmEngine, preferencesRepository, caseHistoryRepository)
     }
+    // Collected as Compose state (not .value reads) so the restore
+    // guards below can re-evaluate when the simulation state changes.
+    val simState by simulationViewModel.state.collectAsState()
     val historyViewModel = remember { HistoryViewModel(caseHistoryRepository) }
     val interstitialAdController = remember { InterstitialAdController(context) }
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -187,9 +191,9 @@ fun JurySimNavGraph(
         }
 
         composable(Screen.VoirDire.route) {
-            if (simulationViewModel.state.value.caseTitle.isBlank() &&
-                simulationViewModel.state.value.currentPhase == TrialPhase.SETUP &&
-                !simulationViewModel.state.value.isLoading
+            if (simState.caseTitle.isBlank() &&
+                simState.currentPhase == TrialPhase.SETUP &&
+                !simState.isLoading
             ) {
                 // Process recreated mid-trial (force-stop / system kill
                 // behind an ad): the in-memory case is gone. Land on
@@ -212,9 +216,9 @@ fun JurySimNavGraph(
         }
 
         composable(Screen.JurySelected.route) {
-            if (simulationViewModel.state.value.caseTitle.isBlank() &&
-                simulationViewModel.state.value.currentPhase == TrialPhase.SETUP &&
-                !simulationViewModel.state.value.isLoading
+            if (simState.caseTitle.isBlank() &&
+                simState.currentPhase == TrialPhase.SETUP &&
+                !simState.isLoading
             ) {
                 navController.navigate(Screen.Home.route) {
                     popUpTo(Screen.Home.route) { inclusive = true }
@@ -240,9 +244,9 @@ fun JurySimNavGraph(
         }
 
         composable(Screen.JuryDismissed.route) {
-            if (simulationViewModel.state.value.caseTitle.isBlank() &&
-                simulationViewModel.state.value.currentPhase == TrialPhase.SETUP &&
-                !simulationViewModel.state.value.isLoading
+            if (simState.caseTitle.isBlank() &&
+                simState.currentPhase == TrialPhase.SETUP &&
+                !simState.isLoading
             ) {
                 navController.navigate(Screen.Home.route) {
                     popUpTo(Screen.Home.route) { inclusive = true }
@@ -269,9 +273,9 @@ fun JurySimNavGraph(
         }
 
         composable(Screen.Trial.route) {
-            if (simulationViewModel.state.value.caseTitle.isBlank() &&
-                simulationViewModel.state.value.currentPhase == TrialPhase.SETUP &&
-                !simulationViewModel.state.value.isLoading
+            if (simState.caseTitle.isBlank() &&
+                simState.currentPhase == TrialPhase.SETUP &&
+                !simState.isLoading
             ) {
                 navController.navigate(Screen.Home.route) {
                     popUpTo(Screen.Home.route) { inclusive = true }
@@ -298,9 +302,9 @@ fun JurySimNavGraph(
         }
 
         composable(Screen.Deliberation.route) {
-            if (simulationViewModel.state.value.caseTitle.isBlank() &&
-                simulationViewModel.state.value.currentPhase == TrialPhase.SETUP &&
-                !simulationViewModel.state.value.isLoading
+            if (simState.caseTitle.isBlank() &&
+                simState.currentPhase == TrialPhase.SETUP &&
+                !simState.isLoading
             ) {
                 navController.navigate(Screen.Home.route) {
                     popUpTo(Screen.Home.route) { inclusive = true }
@@ -326,9 +330,9 @@ fun JurySimNavGraph(
         }
 
         composable(Screen.Verdict.route) {
-            if (simulationViewModel.state.value.caseTitle.isBlank() &&
-                simulationViewModel.state.value.currentPhase == TrialPhase.SETUP &&
-                !simulationViewModel.state.value.isLoading
+            if (simState.caseTitle.isBlank() &&
+                simState.currentPhase == TrialPhase.SETUP &&
+                !simState.isLoading
             ) {
                 navController.navigate(Screen.Home.route) {
                     popUpTo(Screen.Home.route) { inclusive = true }
