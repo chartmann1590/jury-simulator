@@ -5,7 +5,10 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.view.ViewGroup
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.runtime.Composable
@@ -15,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.charles.jurysim.BuildConfig
 import com.google.android.gms.ads.AdRequest
@@ -36,11 +40,24 @@ fun GlobalBannerAd(modifier: Modifier = Modifier) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val density = LocalDensity.current
 
+    // While the on-screen keyboard is up, collapse the banner to zero
+    // height. The root Scaffold always reserves the height of this
+    // banner (plus its navigation-bar padding) at the bottom of every
+    // screen, and the IME inset that lifts a chat input is measured
+    // from the physical bottom of the window, so with the banner left
+    // in place the reserved space stacks underneath the lifted input
+    // and leaves a large blank gap between the input and the keyboard.
+    // The keyboard covers the banner while typing anyway, so collapsing
+    // it loses nothing; it comes back as soon as the keyboard closes.
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .wrapContentHeight()
-            .navigationBarsPadding()
+            .then(
+                if (imeVisible) Modifier.height(0.dp)
+                else Modifier.wrapContentHeight().navigationBarsPadding()
+            )
     ) {
         val adWidthPx = with(density) { maxWidth.roundToPx() }
         if (adWidthPx <= 0) return@BoxWithConstraints
