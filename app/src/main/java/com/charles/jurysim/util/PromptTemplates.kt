@@ -238,7 +238,8 @@ object PromptTemplates {
     fun deliberationResponse(
         conversation: String,
         userInput: String,
-        jurors: List<com.charles.jurysim.data.model.AIJuror>
+        jurors: List<com.charles.jurysim.data.model.AIJuror>,
+        quietJurors: List<String> = emptyList()
     ): String = """
         Continue the jury deliberation simulation.
 
@@ -249,6 +250,7 @@ object PromptTemplates {
 
         Here are the jurors:
         ${jurors.joinToString("\n") { "ID ${it.id}: ${it.name} (${it.occupation}), Personality: ${it.personality}, Hidden Bias: ${it.hiddenBias}, Current position: ${StanceEngine.description(it.stanceScore)}, What would change their mind: \"${it.stanceNote}\"" }}
+        ${if (quietJurors.isNotEmpty()) "\n        These jurors have not spoken yet in this deliberation: ${quietJurors.joinToString(", ")}. One of the responders MUST be one of them, speaking up for the first time — quiet jurors still have positions and standards, and the room needs to hear them." else ""}
 
         Generate responses from 2-3 other jurors reacting to what the user said.
         STRICTLY usage the names and personas provided above.
@@ -373,7 +375,7 @@ object PromptTemplates {
         $exchange
 
         Judge the fellow juror's argument against YOUR OWN stated standard:
-        - If it meets your standard, move substantially toward their side (20-40 points).
+        - If it meets your standard, move substantially toward their side (25-50 points). Your stated standard governs: when it is answered, move decisively — do not stay anchored to your first impression out of stubbornness.
         - If it is partially persuasive, move a little (5-20 points).
         - If it is weak, repetitive, or misses your standard, barely move (0-5 points).
         - If the argument backfires or strengthens your doubts about that side, you may move a few points away.
@@ -416,8 +418,9 @@ object PromptTemplates {
         Your private one-to-one conversations with the user:
         $oneToOneSummary
 
-        This is voting round $votingRound. Cast your vote CONSISTENTLY with your current position above: a positive score means GUILTY, a negative score means NOT_GUILTY, and a score near zero means you weigh the deliberation summary either way.
-        Break from your current position ONLY if the deliberation contains a NEW argument that directly answers your stated "what would change your mind" standard — and if you do, say exactly that in your reason.
+        This is voting round $votingRound. Decide by your CURRENT position and your stated standard:
+        - A positive score means you vote GUILTY; a negative score means NOT_GUILTY; a score near zero means you weigh the deliberation summary either way.
+        - Before voting, check the deliberation summary and your private conversations for an argument that answers your stated "what would change your mind" standard. If one is there, your standard governs: vote the way that argument points, even if that differs from your previous round's vote, and say exactly that in your reason. Real jurors change their votes in the room when their standard is met — holding your first position after your own standard has been answered is stubbornness, not principle.
 
         Respond with ONLY:
         VOTE: GUILTY

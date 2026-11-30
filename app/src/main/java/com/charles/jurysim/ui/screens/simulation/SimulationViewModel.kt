@@ -15,6 +15,7 @@ import com.charles.jurysim.data.repository.PreferencesRepository
 import com.charles.jurysim.util.CaseFactory
 import com.charles.jurysim.util.Constants
 import com.charles.jurysim.util.ContentFilter
+import com.charles.jurysim.util.ConversationContext
 import com.charles.jurysim.util.PromptTemplates
 import com.charles.jurysim.util.StanceEngine
 import kotlinx.coroutines.Job
@@ -52,6 +53,35 @@ class SimulationViewModel(
 
     /** In-flight stance assessments; voting waits for these to settle. */
     private val stanceJobs = mutableListOf<Job>()
+
+    /**
+     * Guards [initialize] so a case is only ever requested once per
+     * ViewModel instance. After process death (force-stop, or the system
+     * killing the app behind an ad) the navigation back stack can be
+     * restored onto a simulation screen backed by a FRESH ViewModel with
+     * an empty state; IntroScreen re-calls [initialize] in that case, and
+     * this flag keeps that self-heal from double-generating during the
+     * normal Home → Intro flow.
+     */
+    @Volatile private var caseRequested = false
+
+    /** Jurors who have spoken at least once in this deliberation. */
+    private val spokenJurorIds = mutableSetOf<Int>()
+
+    /**
+     * Jurors whose stance has been re-assessed at least once this
+     * deliberation. A juror who never speaks is never a "speaker" in a
+     * generated reply, so without this tracking they would vote their
+     * initial leaning in every round no matter what was argued — one
+     * silent juror single-handedly blocked unanimity in testing.
+     * collectVotes() runs a catch-up assessment for anyone missing here
+     * before votes are cast.
+     */
+    private val assessedJurorIds = mutableSetOf<Int>()
+
+    /** Round-robin cursor for assessing one quiet juror per exchange. */
+    private var quietAssessmentCursor = 0
+
     private var jurorProfile: com.charles.jurysim.data.model.JurorProfile? = null
     private var trialMessages: List<Message> = emptyList()
     private var judgeProfile: JudgeProfile? = null
@@ -74,11 +104,32 @@ class SimulationViewModel(
      *    TTS — even if the model ignores its instructions.
      */
     private suspend fun generateChecked(prompt: String): Result<String> {
-        val constrained = prompt.trimEnd() + "\n\n" + PromptTemplates.CONSTRAINT_BLOCK
+        // Final safety net: no prompt may ever approach the model's
+        // 4,096-token input limit (see ConversationContext). Call sites
+        // budget their histories properly; this only fires if some
+        // surface still slips an oversized prompt through, degrading to
+        // a condensed prompt instead of the native token error that
+        // used to kill deliberations outright.
+        val bounded = ConversationContext.fitPrompt(prompt)
+        val constrained = bounded.trimEnd() + "\n\n" + PromptTemplates.CONSTRAINT_BLOCK
         return llmEngine.generate(constrained).mapCatching { raw ->
             ContentFilter.sanitize(raw)
         }
     }
+
+    /**
+     * Renders a message list as a token-budgeted conversation history
+     * (recent turns in full, older turns as a condensed digest — see
+     * ConversationContext).
+     */
+    private fun historyText(
+        messages: List<Message>,
+        maxTokens: Int,
+        speaker: (Message) -> String
+    ): String = ConversationContext.buildHistory(
+        lines = messages.map { "${speaker(it)}: ${it.content}" },
+        maxTokens = maxTokens
+    )
 
     /**
      * Records a user report against an AI-generated [message] (long-press
@@ -96,6 +147,8 @@ class SimulationViewModel(
     }
 
     fun initialize() {
+        if (caseRequested) return
+        caseRequested = true
         viewModelScope.launch {
             jurorProfile = preferencesRepository.getJurorProfile()
             generateCase()
@@ -220,8 +273,8 @@ class SimulationViewModel(
                 isLoading = true
             )
 
-            val conversation = _state.value.messages.joinToString("\n") {
-                "${if (it.isUser) "Potential Juror" else it.speaker}: ${it.content}"
+            val conversation = historyText(_state.value.messages, HISTORY_TOKENS_VOIR_DIRE) {
+                if (it.isUser) "Potential Juror" else it.speaker ?: "Judge"
             }
 
             val prompt = PromptTemplates.voirDireQuestion(
@@ -518,6 +571,9 @@ class SimulationViewModel(
 
     fun startDeliberation() {
         viewModelScope.launch {
+            spokenJurorIds.clear()
+            assessedJurorIds.clear()
+            quietAssessmentCursor = 0
             _state.value = _state.value.copy(
                 currentPhase = TrialPhase.DELIBERATION,
                 messages = emptyList(),
@@ -543,12 +599,22 @@ class SimulationViewModel(
                     messages = _state.value.messages + message,
                     isLoading = false
                 )
+                markDeliberationSpeakers(response)
             }.onFailure { error ->
                 _state.value = _state.value.copy(
                     isLoading = false,
                     error = error.message
                 )
             }
+        }
+    }
+
+    /** Records which jurors spoke in a generated jury-room reply. */
+    private fun markDeliberationSpeakers(response: String) {
+        val jurorsByName = _state.value.aiJurors.associateBy { it.name }
+        response.lineSequence().forEach { line ->
+            val speaker = line.substringBefore(":", "").trim()
+            jurorsByName[speaker]?.let { spokenJurorIds.add(it.id) }
         }
     }
 
@@ -560,14 +626,17 @@ class SimulationViewModel(
                 isLoading = true
             )
 
-            val conversation = _state.value.messages.joinToString("\n") {
-                "${it.speaker ?: if (it.isUser) "User" else "Other"}: ${it.content}"
+            val conversation = historyText(_state.value.messages, HISTORY_TOKENS_DELIBERATION) {
+                it.speaker ?: if (it.isUser) "User" else "Other"
             }
 
             val prompt = PromptTemplates.deliberationResponse(
                 conversation = conversation,
                 userInput = userInput,
-                jurors = _state.value.aiJurors
+                jurors = _state.value.aiJurors,
+                quietJurors = _state.value.aiJurors
+                    .filter { it.id !in spokenJurorIds }
+                    .map { it.name }
             )
             val result = generateChecked(prompt)
 
@@ -604,8 +673,8 @@ class SimulationViewModel(
                 isLoading = true
             )
 
-            val conversation = _state.value.messages.joinToString("\n") {
-                "${it.speaker ?: if (it.isUser) "User" else "Other"}: ${it.content}"
+            val conversation = historyText(_state.value.messages, HISTORY_TOKENS_FINAL_VERDICT) {
+                it.speaker ?: if (it.isUser) "User" else "Other"
             }
 
             val prompt = PromptTemplates.finalVerdict(conversation)
@@ -701,6 +770,10 @@ class SimulationViewModel(
         voirDireQuestionCount = 0
         lastFailedOperation = null
         trialMessages = emptyList()
+        caseRequested = false
+        spokenJurorIds.clear()
+        assessedJurorIds.clear()
+        quietAssessmentCursor = 0
         initialize()
     }
 
@@ -749,8 +822,8 @@ class SimulationViewModel(
                 isLoading = true
             )
 
-            val conversationText = updatedConversation.joinToString("\n") {
-                "${if (it.isUser) "You" else juror.name}: ${it.content}"
+            val conversationText = historyText(updatedConversation, HISTORY_TOKENS_JUROR_CHAT) {
+                if (it.isUser) "You" else juror.name
             }
 
             val prompt = PromptTemplates.individualJurorChat(
@@ -806,28 +879,32 @@ class SimulationViewModel(
      * a vote never races a persuasion update.
      */
     private fun assessJurorStance(jurorId: Int, exchange: String) {
-        val job = viewModelScope.launch {
-            val juror = _state.value.aiJurors.find { it.id == jurorId } ?: return@launch
-            val prompt = PromptTemplates.jurorStanceAssessment(
-                jurorName = juror.name,
-                jurorPersonality = juror.personality,
-                jurorHiddenBias = juror.hiddenBias,
-                currentScore = juror.stanceScore,
-                currentNote = juror.stanceNote,
-                caseDescription = _state.value.caseDescription,
-                charges = _state.value.charges,
-                exchange = exchange
-            )
-            generateChecked(prompt).onSuccess { response ->
-                val (assessed, note) = StanceEngine.parseAssessment(response) ?: return@onSuccess
-                updateJurorStance(
-                    jurorId = jurorId,
-                    score = StanceEngine.applyAssessment(juror.stanceScore, assessed),
-                    note = note.ifBlank { juror.stanceNote }
-                )
-            }
-        }
+        assessedJurorIds.add(jurorId)
+        val job = viewModelScope.launch { assessJurorStanceNow(jurorId, exchange) }
         stanceJobs.add(job)
+    }
+
+    /** The stance re-assessment itself; see [assessJurorStance]. */
+    private suspend fun assessJurorStanceNow(jurorId: Int, exchange: String) {
+        val juror = _state.value.aiJurors.find { it.id == jurorId } ?: return
+        val prompt = PromptTemplates.jurorStanceAssessment(
+            jurorName = juror.name,
+            jurorPersonality = juror.personality,
+            jurorHiddenBias = juror.hiddenBias,
+            currentScore = juror.stanceScore,
+            currentNote = juror.stanceNote,
+            caseDescription = _state.value.caseDescription,
+            charges = _state.value.charges,
+            exchange = exchange
+        )
+        generateChecked(prompt).onSuccess { response ->
+            val (assessed, note) = StanceEngine.parseAssessment(response) ?: return@onSuccess
+            updateJurorStance(
+                jurorId = jurorId,
+                score = StanceEngine.applyAssessment(juror.stanceScore, assessed),
+                note = note.ifBlank { juror.stanceNote }
+            )
+        }
     }
 
     private fun updateJurorStance(jurorId: Int, score: Int, note: String) {
@@ -848,23 +925,35 @@ class SimulationViewModel(
     /**
      * After a group deliberation exchange, re-assess the jurors who spoke
      * in the generated reply — they are the ones reacting to the player's
-     * argument.
+     * argument — against the FULL exchange (the player's argument plus
+     * everything the room said back, so concessions by other jurors can
+     * move a speaker too).
+     *
+     * Also re-assesses ONE juror who did not speak, rotating through the
+     * panel: a juror who stays silent still hears every argument, and if
+     * they are never assessed they vote their initial leaning forever.
      */
     private fun assessDeliberationSpeakers(userInput: String, response: String) {
+        markDeliberationSpeakers(response)
+        val exchange = "You (in the jury room): $userInput\n$response"
         val jurorsByName = _state.value.aiJurors.associateBy { it.name }
-        val spokenLines = mutableMapOf<String, MutableList<String>>()
+        val speakerNames = mutableSetOf<String>()
         response.lineSequence().forEach { line ->
             val speaker = line.substringBefore(":", "").trim()
-            if (speaker in jurorsByName) {
-                spokenLines.getOrPut(speaker) { mutableListOf() }.add(line.trim())
-            }
+            if (speaker in jurorsByName) speakerNames.add(speaker)
         }
-        spokenLines.entries.take(3).forEach { (name, lines) ->
-            val juror = jurorsByName[name] ?: return@forEach
-            assessJurorStance(
-                juror.id,
-                "You (in the jury room): $userInput\n${lines.joinToString("\n")}"
-            )
+        val speakerIds = speakerNames.take(3).mapNotNull { jurorsByName[it]?.id }
+        speakerIds.forEach { assessJurorStance(it, exchange) }
+
+        val panel = _state.value.aiJurors
+        if (panel.isNotEmpty()) {
+            val quiet = (0 until panel.size)
+                .map { panel[(quietAssessmentCursor + it) % panel.size] }
+                .firstOrNull { it.id !in speakerIds }
+            if (quiet != null) {
+                quietAssessmentCursor = (panel.indexOf(quiet) + 1) % panel.size
+                assessJurorStance(quiet.id, exchange)
+            }
         }
     }
 
@@ -886,17 +975,38 @@ class SimulationViewModel(
         stanceJobs.toList().forEach { it.join() }
         stanceJobs.clear()
 
+        // Catch-up: a juror who was never assessed this deliberation
+        // (typically one who never spoke) still heard the player's
+        // arguments. Judge those arguments against their stated standard
+        // once, now, so their vote reflects the deliberation instead of
+        // only their initial leaning.
+        val neverAssessed = _state.value.aiJurors.filter { it.id !in assessedJurorIds }
+        if (neverAssessed.isNotEmpty()) {
+            val userArguments = historyText(
+                _state.value.messages.filter { it.isUser },
+                HISTORY_TOKENS_CATCH_UP
+            ) { "You (in the jury room)" }
+            val exchange = "The jury has been deliberating. " +
+                "The arguments the user has made in the jury room so far:\n$userArguments"
+            neverAssessed.forEach { juror ->
+                assessedJurorIds.add(juror.id)
+                assessJurorStanceNow(juror.id, exchange)
+            }
+        }
+
         val votes = mutableMapOf<Int, VoteChoice>()
-        val deliberationSummary = _state.value.messages.takeLast(20).joinToString("\n") {
-            "${it.speaker ?: "Unknown"}: ${it.content}"
+        val deliberationSummary = historyText(_state.value.messages, HISTORY_TOKENS_VOTE_SUMMARY) {
+            it.speaker ?: "Unknown"
         }
 
         for (juror in _state.value.aiJurors) {
             val oneToOne = _state.value.jurorConversations[juror.id]
-                ?.takeLast(8)
-                ?.joinToString("\n") {
-                    "${if (it.isUser) "You" else juror.name}: ${it.content}"
+                ?.let { conversation ->
+                    historyText(conversation, HISTORY_TOKENS_VOTE_ONE_TO_ONE) {
+                        if (it.isUser) "You" else juror.name
+                    }
                 }
+                ?.takeIf { it.isNotBlank() }
                 ?: "None — you have not spoken privately with the user."
 
             val prompt = PromptTemplates.jurorVote(
@@ -1081,17 +1191,21 @@ class SimulationViewModel(
         viewModelScope.launch {
             _state.value = _state.value.copy(isLoading = true)
 
-            val witnessTestimony = trialMessages
-                .filter { it.speaker?.contains("Witness") == true }
-                .joinToString("\n\n") { "${it.speaker}: ${it.content}" }
+            val witnessTestimony = historyText(
+                trialMessages.filter { it.speaker?.contains("Witness") == true },
+                HISTORY_TOKENS_NOTES_TESTIMONY
+            ) { it.speaker ?: "Witness" }
 
-            val evidenceText = _state.value.evidenceItems.joinToString("\n") {
-                "- ${it.name}: ${it.description} (${it.significance})"
-            }.ifEmpty {
-                trialMessages
-                    .filter { it.content.contains("EVIDENCE", ignoreCase = true) }
-                    .joinToString("\n\n") { it.content }
-            }
+            val evidenceText = ConversationContext.truncateToTokens(
+                _state.value.evidenceItems.joinToString("\n") {
+                    "- ${it.name}: ${it.description} (${it.significance})"
+                }.ifEmpty {
+                    trialMessages
+                        .filter { it.content.contains("EVIDENCE", ignoreCase = true) }
+                        .joinToString("\n\n") { it.content }
+                },
+                HISTORY_TOKENS_NOTES_EVIDENCE
+            )
 
             val prompt = PromptTemplates.generateAINotes(
                 caseDescription = _state.value.caseDescription,
@@ -1240,6 +1354,29 @@ class SimulationViewModel(
         voirDireQuestionCount = 0
         lastFailedOperation = null
         trialMessages = emptyList()
+        caseRequested = false
+        spokenJurorIds.clear()
+        assessedJurorIds.clear()
+        quietAssessmentCursor = 0
+    }
+
+    companion object {
+        /**
+         * Estimated-token budgets for the history rendered into each
+         * prompt surface (see ConversationContext). Each leaves room for
+         * that template's fixed text — juror roster, case facts, format
+         * instructions — inside ConversationContext.MAX_PROMPT_BODY_TOKENS,
+         * and generateChecked's fitPrompt net catches anything left over.
+         */
+        const val HISTORY_TOKENS_DELIBERATION = 1500
+        const val HISTORY_TOKENS_JUROR_CHAT = 1700
+        const val HISTORY_TOKENS_VOIR_DIRE = 1700
+        const val HISTORY_TOKENS_FINAL_VERDICT = 2000
+        const val HISTORY_TOKENS_VOTE_SUMMARY = 800
+        const val HISTORY_TOKENS_VOTE_ONE_TO_ONE = 500
+        const val HISTORY_TOKENS_CATCH_UP = 700
+        const val HISTORY_TOKENS_NOTES_TESTIMONY = 1100
+        const val HISTORY_TOKENS_NOTES_EVIDENCE = 500
     }
 
     private fun getJudgeName(): String {
