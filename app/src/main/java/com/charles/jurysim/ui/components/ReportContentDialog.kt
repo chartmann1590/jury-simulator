@@ -8,9 +8,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 import com.charles.jurysim.data.model.Message
-
-/** Developer contact, kept in sync with play-store/contact-email.txt. */
-private const val DEVELOPER_EMAIL = "charles.h.hartmann1@gmail.com"
+import com.charles.jurysim.util.ReportEmail
 
 /**
  * Confirmation dialog for the long-press "Report this content" action on
@@ -20,6 +18,10 @@ private const val DEVELOPER_EMAIL = "charles.h.hartmann1@gmail.com"
  * 1. [onReport] records the flag locally on the device (DataStore).
  * 2. Opens a pre-filled email to the developer so the user can choose
  *    to send a copy — the app itself transmits nothing.
+ *
+ * The pre-fill MUST be encoded in the mailto: URI query (see
+ * [ReportEmail]): Gmail ignores EXTRA_SUBJECT/EXTRA_TEXT on
+ * ACTION_SENDTO, which previously produced an empty composer.
  */
 @Composable
 fun ReportContentDialog(
@@ -43,15 +45,15 @@ fun ReportContentDialog(
                 onClick = {
                     onReport(message)
                     val intent = Intent(Intent.ACTION_SENDTO).apply {
-                        data = Uri.parse("mailto:$DEVELOPER_EMAIL")
-                        putExtra(
-                            Intent.EXTRA_SUBJECT,
-                            "Jury Simulator — AI content report"
+                        data = Uri.parse(
+                            ReportEmail.mailtoUriString(message.speaker, message.content)
                         )
+                        // Belt-and-braces for clients that do honour extras;
+                        // the URI query above is the authoritative pre-fill.
+                        putExtra(Intent.EXTRA_SUBJECT, ReportEmail.SUBJECT)
                         putExtra(
                             Intent.EXTRA_TEXT,
-                            "Speaker: ${message.speaker ?: "AI"}\n\n" +
-                                "Reported message:\n${message.content}"
+                            ReportEmail.body(message.speaker, message.content)
                         )
                     }
                     runCatching { context.startActivity(intent) }
