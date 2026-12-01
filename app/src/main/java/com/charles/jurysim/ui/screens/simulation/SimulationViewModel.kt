@@ -26,6 +26,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import android.util.Log
 import kotlin.text.MatchResult
 
 class SimulationViewModel(
@@ -64,6 +67,13 @@ class SimulationViewModel(
 
     /** In-flight stance assessments; voting waits for these to settle. */
     private val stanceJobs = mutableListOf<Job>()
+
+    /**
+     * Serializes stance assessments per juror: two assessments of the
+     * same juror must never overlap, or the later one's prompt is built
+     * from a stance the earlier one is about to replace.
+     */
+    private val stanceMutexes = mutableMapOf<Int, Mutex>()
 
     /**
      * Guards [initialize] so a case is only ever requested once per
@@ -930,7 +940,26 @@ class SimulationViewModel(
                 userInput = userInput
             )
 
-            val result = generateChecked(prompt)
+            var result = generateChecked(prompt)
+
+            // Degenerate-generation guard: if the juror answered with a
+            // near-verbatim repeat of their previous reply (observed on
+            // device in round 3: the same hedged paragraph returned for
+            // two different on-point arguments), the exchange cannot move
+            // them -- regenerate once with an explicit instruction to
+            // answer the new point instead of restating the old one.
+            val firstResponse = result.getOrNull()
+            val previousReply = currentConversation.lastOrNull { !it.isUser }?.content
+            if (firstResponse != null && previousReply != null &&
+                StanceEngine.isRepeatReply(previousReply, firstResponse)
+            ) {
+                Log.d(TAG, "chat juror=${juror.name} repeat-reply detected; regenerating")
+                val retry = generateChecked(
+                    prompt + "\n\nIMPORTANT: your previous reply in this conversation said almost exactly that. Do NOT repeat it. Answer the user's newest point directly, and state plainly whether it changes your position and why."
+                )
+                if (retry.isSuccess) result = retry
+            }
+            Log.d(TAG, "chat juror=${juror.name} score=${juror.stanceScore} reply=${result.getOrNull()?.take(120)}")
 
             result.onSuccess { response ->
                 val jurorMessage = Message(
@@ -976,24 +1005,61 @@ class SimulationViewModel(
 
     /** The stance re-assessment itself; see [assessJurorStance]. */
     private suspend fun assessJurorStanceNow(jurorId: Int, exchange: String) {
-        val juror = _state.value.aiJurors.find { it.id == jurorId } ?: return
-        val prompt = PromptTemplates.jurorStanceAssessment(
-            jurorName = juror.name,
-            jurorPersonality = juror.personality,
-            jurorHiddenBias = juror.hiddenBias,
-            currentScore = juror.stanceScore,
-            currentNote = juror.stanceNote,
-            caseDescription = _state.value.caseDescription,
-            charges = _state.value.charges,
-            exchange = exchange
-        )
-        generateChecked(prompt).onSuccess { response ->
-            val (assessed, note) = StanceEngine.parseAssessment(response) ?: return@onSuccess
-            updateJurorStance(
-                jurorId = jurorId,
-                score = StanceEngine.applyAssessment(juror.stanceScore, assessed),
-                note = note.ifBlank { juror.stanceNote }
+        val mutex = stanceMutexes.getOrPut(jurorId) { Mutex() }
+        mutex.withLock {
+            val juror = _state.value.aiJurors.find { it.id == jurorId } ?: return
+            val baseScore = juror.stanceScore
+            // Give the assessor the juror's recent private conversation
+            // (excluding the latest exchange, which is passed separately)
+            // so cumulative concessions register instead of each exchange
+            // being judged in isolation.
+            val earlierConversation = _state.value.jurorConversations[jurorId]
+                ?.dropLast(2)
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { earlier ->
+                    historyText(earlier, HISTORY_TOKENS_ASSESSMENT_CONTEXT) {
+                        if (it.isUser) "You" else juror.name
+                    }
+                }
+            val fullExchange = if (earlierConversation.isNullOrBlank()) {
+                exchange
+            } else {
+                "Earlier private conversation with the user:\n$earlierConversation\n\nThe latest exchange:\n$exchange"
+            }
+            val prompt = PromptTemplates.jurorStanceAssessment(
+                jurorName = juror.name,
+                jurorPersonality = juror.personality,
+                jurorHiddenBias = juror.hiddenBias,
+                currentScore = baseScore,
+                currentNote = juror.stanceNote,
+                caseDescription = _state.value.caseDescription,
+                charges = _state.value.charges,
+                exchange = fullExchange
             )
+            generateChecked(prompt).onSuccess { response ->
+                val parsed = StanceEngine.parseAssessment(response)
+                if (parsed == null) {
+                    Log.d(TAG, "assess juror=${juror.name} UNPARSEABLE response: ${response.take(200)}")
+                    return@onSuccess
+                }
+                val (assessed, note) = parsed
+                // Apply the assessment as a DELTA against the juror's
+                // CURRENT score, not the score captured when this job
+                // started: assessments run in the background while the
+                // player keeps persuading, and writing back a stale
+                // absolute score erased concurrent movement -- a
+                // persuaded juror's stance froze, and their vote froze
+                // with it.
+                val current = _state.value.aiJurors.find { it.id == jurorId } ?: return@onSuccess
+                val delta = StanceEngine.assessmentDelta(baseScore, assessed)
+                val newScore = StanceEngine.applyDelta(current.stanceScore, delta)
+                Log.d(TAG, "assess juror=${juror.name} base=$baseScore assessed=$assessed delta=$delta current=${current.stanceScore} -> $newScore note=$note")
+                updateJurorStance(
+                    jurorId = jurorId,
+                    score = newScore,
+                    note = note.ifBlank { current.stanceNote }
+                )
+            }
         }
     }
 
@@ -1102,6 +1168,7 @@ class SimulationViewModel(
             // unanimous verdicts unreachable. Only a genuinely undecided
             // juror's vote is role-played by the model.
             val stanceVote = StanceEngine.voteForScore(juror.stanceScore)
+            Log.d(TAG, "vote juror=${juror.name} score=${juror.stanceScore} stanceVote=$stanceVote prevVote=${juror.currentVote}")
             if (stanceVote != null) {
                 votes[juror.id] = stanceVote
             } else {
@@ -1131,13 +1198,21 @@ class SimulationViewModel(
 
                 val result = generateChecked(prompt)
                 result.onSuccess { response ->
-                    val vote = if (response.contains("VOTE: GUILTY", ignoreCase = true) &&
-                                  !response.contains("NOT_GUILTY", ignoreCase = true) &&
-                                  !response.contains("NOT GUILTY", ignoreCase = true)) {
-                        VoteChoice.GUILTY
-                    } else {
-                        VoteChoice.NOT_GUILTY
-                    }
+                    // Parse the VOTE: line itself. The old whole-response
+                    // substring check flipped genuine GUILTY votes whose
+                    // one-sentence reason happened to contain the words
+                    // "not guilty" (e.g. "I no longer believe he is NOT
+                    // GUILTY of the charge as charged").
+                    val vote = StanceEngine.parseVote(response)
+                        ?: if (response.contains("VOTE: GUILTY", ignoreCase = true) &&
+                            !response.contains("NOT_GUILTY", ignoreCase = true) &&
+                            !response.contains("NOT GUILTY", ignoreCase = true)
+                        ) {
+                            VoteChoice.GUILTY
+                        } else {
+                            VoteChoice.NOT_GUILTY
+                        }
+                    Log.d(TAG, "vote juror=${juror.name} modelVote=$vote raw=${response.lineSequence().firstOrNull()}")
                     votes[juror.id] = vote
                 }.onFailure {
                     // Fall back to the direction of the juror's tracked
@@ -1171,6 +1246,8 @@ class SimulationViewModel(
                 )
             }
         }
+
+        Log.d(TAG, "tally round=${_state.value.currentVotingRound} guilty=${votes.values.count { it == VoteChoice.GUILTY }} notGuilty=${votes.values.count { it == VoteChoice.NOT_GUILTY }}")
 
         // The AI votes are in, but the round is NOT resolved yet: the
         // player's own ballot is part of the round, so the verdict is
@@ -1487,6 +1564,10 @@ class SimulationViewModel(
         const val HISTORY_TOKENS_CATCH_UP = 700
         const val HISTORY_TOKENS_NOTES_TESTIMONY = 1100
         const val HISTORY_TOKENS_NOTES_EVIDENCE = 500
+        const val HISTORY_TOKENS_ASSESSMENT_CONTEXT = 400
+
+        /** Log tag for stance/vote instrumentation (logcat -s JuryStance). */
+        const val TAG = "JuryStance"
     }
 
     private fun getJudgeName(): String {

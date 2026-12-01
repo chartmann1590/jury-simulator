@@ -118,4 +118,78 @@ object StanceEngine {
         VoteChoice.GUILTY -> maxOf(score, 30)
         VoteChoice.NOT_GUILTY -> minOf(score, -30)
     }
+
+    /**
+     * The movement one assessment asks for, relative to the score the
+     * assessment prompt was built from, clamped to the same per-exchange
+     * cap as [applyAssessment]. Splitting the delta out lets the caller
+     * apply it to the juror's CURRENT score at apply time: assessments
+     * run as background jobs while the player keeps talking, and writing
+     * back a stale absolute score silently erases a concurrent
+     * assessment's movement -- one of the ways a persuaded juror's
+     * stance froze in place and their vote froze with it.
+     */
+    fun assessmentDelta(baseScore: Int, assessedScore: Int): Int =
+        (assessedScore - baseScore).coerceIn(-MAX_ASSESSMENT_SHIFT, MAX_ASSESSMENT_SHIFT)
+
+    /** Applies a (capped) movement to [currentScore], clamped to range. */
+    fun applyDelta(currentScore: Int, delta: Int): Int =
+        (currentScore + delta.coerceIn(-MAX_ASSESSMENT_SHIFT, MAX_ASSESSMENT_SHIFT))
+            .coerceIn(MIN_SCORE, MAX_SCORE)
+
+    private val voteLine = Regex("""(?im)^\s*VOTE:\s*(NOT[ _]GUILTY|GUILTY)\b""")
+
+    /**
+     * Parses the model's vote from its VOTE: line ONLY. The previous
+     * whole-response substring check flipped genuine GUILTY votes to
+     * NOT_GUILTY whenever the juror's one-sentence reason mentioned the
+     * words "not guilty" (e.g. "I no longer believe he is NOT GUILTY of
+     * the charge as charged") -- a juror could concede in chat, vote
+     * GUILTY on the VOTE line, and still be tallied NOT_GUILTY.
+     * Returns null when no VOTE line is present.
+     */
+    fun parseVote(response: String): VoteChoice? {
+        val token = voteLine.find(response)?.groupValues?.get(1) ?: return null
+        return if (token.uppercase().startsWith("NOT")) VoteChoice.NOT_GUILTY else VoteChoice.GUILTY
+    }
+
+    /** Word-set overlap at or above which a reply counts as a repeat. */
+    const val REPEAT_JACCARD_THRESHOLD: Double = 0.65
+
+    private val nonWord = Regex("""[^a-z0-9' ]""")
+    private val whitespace = Regex("""\s+""")
+
+    private fun normalizedWords(text: String): Set<String> =
+        text.lowercase().replace(nonWord, " ").split(whitespace)
+            .filter { it.isNotBlank() }.toSet()
+
+    private fun normalizedSentences(text: String): List<String> =
+        text.split(Regex("""[.!?\n]"""))
+            .map { sentence ->
+                sentence.lowercase().replace(nonWord, " ").split(whitespace)
+                    .filter { it.isNotBlank() }.joinToString(" ")
+            }
+            .filter { it.split(" ").size >= 8 }
+
+    /**
+     * True when [new] is a degenerate repeat of the juror's [previous]
+     * reply: near-identical vocabulary (Jaccard >= threshold) or a
+     * whole long sentence carried over verbatim. Observed on device
+     * (round 3): a holdout juror answered two different, on-point
+     * arguments with the same hedged paragraph -- second sentence
+     * word-for-word identical -- so her position never registered as
+     * moving no matter what the player said. Callers regenerate once
+     * with an explicit do-not-repeat instruction when this fires.
+     */
+    fun isRepeatReply(previous: String, new: String): Boolean {
+        if (previous.isBlank() || new.isBlank()) return false
+        val a = normalizedWords(previous)
+        val b = normalizedWords(new)
+        if (a.isNotEmpty() && b.isNotEmpty()) {
+            val jaccard = a.intersect(b).size.toDouble() / a.union(b).size.toDouble()
+            if (jaccard >= REPEAT_JACCARD_THRESHOLD) return true
+        }
+        val previousSentences = normalizedSentences(previous).toSet()
+        return normalizedSentences(new).any { it in previousSentences }
+    }
 }

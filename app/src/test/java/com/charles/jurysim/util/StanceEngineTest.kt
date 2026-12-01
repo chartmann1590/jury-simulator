@@ -3,6 +3,7 @@ package com.charles.jurysim.util
 import com.charles.jurysim.data.model.JurorLeaning
 import com.charles.jurysim.data.model.VoteChoice
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -118,5 +119,71 @@ class StanceEngineTest {
             val u = StanceEngine.initialScore(JurorLeaning.UNDECIDED, random)
             assertNull(StanceEngine.voteForScore(u))
         }
+    }
+
+    @Test
+    fun `parseVote reads the VOTE line, not the reason`() {
+        // The trap that flipped real votes: the reason sentence contains
+        // the words "NOT GUILTY" while the VOTE line says GUILTY.
+        assertEquals(
+            VoteChoice.GUILTY,
+            StanceEngine.parseVote("VOTE: GUILTY\nREASON: I no longer believe he is NOT GUILTY of the charge as charged.")
+        )
+        assertEquals(
+            VoteChoice.NOT_GUILTY,
+            StanceEngine.parseVote("VOTE: NOT_GUILTY\nREASON: The proof does not reach guilty.")
+        )
+        assertEquals(
+            VoteChoice.NOT_GUILTY,
+            StanceEngine.parseVote("VOTE: NOT GUILTY\nREASON: Reasonable doubt remains.")
+        )
+        assertEquals(
+            VoteChoice.GUILTY,
+            StanceEngine.parseVote("Some preamble first.\nVOTE: GUILTY\nREASON: The texts and the camera settle it.")
+        )
+        assertNull(StanceEngine.parseVote("I would probably vote guilty, honestly."))
+    }
+
+    @Test
+    fun `assessment deltas compose instead of overwriting`() {
+        // Two assessments built from the same base (-40) ask for +30 and
+        // +10 absolute. Applied as deltas (+50 capped, +50) to the live
+        // score they compose to +60; applied as absolutes the second
+        // would have erased the first and left the juror at +10.
+        val base = -40
+        val d1 = StanceEngine.assessmentDelta(base, 30)
+        val d2 = StanceEngine.assessmentDelta(base, 10)
+        var score = StanceEngine.applyDelta(base, d1)
+        score = StanceEngine.applyDelta(score, d2)
+        assertEquals(60, score)
+        assertEquals(VoteChoice.GUILTY, StanceEngine.voteForScore(score))
+    }
+
+    @Test
+    fun `assessmentDelta respects the per-exchange cap`() {
+        assertEquals(50, StanceEngine.assessmentDelta(-80, 90))
+        assertEquals(-50, StanceEngine.assessmentDelta(80, -90))
+        assertEquals(15, StanceEngine.assessmentDelta(10, 25))
+        assertEquals(-100, StanceEngine.applyDelta(-80, -50))
+        assertEquals(100, StanceEngine.applyDelta(90, 50))
+    }
+
+    @Test
+    fun `repeat detection catches the observed degenerate reply pair`() {
+        // The two replies a holdout juror gave to two different on-point
+        // arguments in on-device testing (round 3): the same hedged
+        // paragraph, second sentence word-for-word identical.
+        val first = "I suppose if the evidence, when viewed as a whole, can account for the possession without needing to assume some deep-seated malice, then I can see how that might satisfy the requirement for a reasonable finding. It is difficult to reconcile the idea of someone intentionally causing harm when the facts can be explained by a different set of circumstances."
+        val second = "If the evidence truly accounts for every detail\u2014the texts, the substances, the money\u2014without needing to assume some deep-seated malice, then I can see how that might satisfy the requirement for a reasonable finding. It is difficult to reconcile the idea of someone intentionally causing harm when the facts can be explained by a different set of circumstances."
+        assertTrue(StanceEngine.isRepeatReply(first, second))
+    }
+
+    @Test
+    fun `repeat detection leaves genuinely new replies alone`() {
+        val first = "I am not convinced. The camera footage is blurry and the witness kept changing her story about the timeline."
+        val second = "That point about the fingerprint on the inside of the door changes things for me. Nobody innocent explains that. I am moving toward guilty."
+        assertFalse(StanceEngine.isRepeatReply(first, second))
+        assertFalse(StanceEngine.isRepeatReply("", second))
+        assertFalse(StanceEngine.isRepeatReply(first, ""))
     }
 }

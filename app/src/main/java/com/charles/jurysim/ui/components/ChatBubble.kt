@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.charles.jurysim.data.model.Message
+import com.charles.jurysim.util.MarkdownText
 import com.charles.jurysim.ui.adaptive.AppWindowSize
 import com.charles.jurysim.ui.adaptive.LocalAppWindowSize
 
@@ -114,7 +115,13 @@ fun ChatBubble(
                 )
             }
             Text(
-                text = message.content,
+                // AI messages are model output and arrive littered with
+                // markdown (**bold**, *italic*) that a plain Text renders
+                // literally -- strip it here so every chat surface
+                // (deliberation, 1-to-1 juror chat, trial, voir dire)
+                // is clean, the way the verdict screen already was.
+                // The player's own messages are shown verbatim.
+                text = if (isUser) message.content else MarkdownText.strip(message.content),
                 style = MaterialTheme.typography.bodyMedium,
                 color = contentColor
             )
