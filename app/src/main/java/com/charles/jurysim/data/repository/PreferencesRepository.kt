@@ -28,6 +28,7 @@ class PreferencesRepository(private val context: Context) {
         val JUROR_POLITICAL_KEY = stringPreferencesKey("juror_political")
         val JUROR_INFO_KEY = stringPreferencesKey("juror_info")
         val CONTENT_REPORTS_KEY = stringSetPreferencesKey("content_reports")
+        val TRIAL_SNAPSHOT_KEY = stringPreferencesKey("trial_snapshot")
     }
 
     /**
@@ -108,6 +109,23 @@ class PreferencesRepository(private val context: Context) {
             preferences[JUROR_POLITICAL_KEY] = politicalLeaning
             preferences[JUROR_INFO_KEY] = additionalInfo
         }
+    }
+
+    /**
+     * Persists the in-progress trial snapshot (see data.local.TrialSnapshot)
+     * so a trial survives process death and can be resumed — including
+     * mid-deliberation. Passing null clears it (verdict reached, case
+     * abandoned, or no live case).
+     */
+    suspend fun saveTrialSnapshot(json: String?) {
+        context.dataStore.edit { prefs ->
+            if (json == null) prefs.remove(TRIAL_SNAPSHOT_KEY)
+            else prefs[TRIAL_SNAPSHOT_KEY] = json
+        }
+    }
+
+    suspend fun loadTrialSnapshot(): String? {
+        return context.dataStore.data.first()[TRIAL_SNAPSHOT_KEY]
     }
 
     suspend fun getJurorProfile(): com.charles.jurysim.data.model.JurorProfile {

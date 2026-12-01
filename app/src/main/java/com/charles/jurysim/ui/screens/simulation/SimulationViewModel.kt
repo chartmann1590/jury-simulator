@@ -10,6 +10,7 @@ import com.charles.jurysim.data.model.SimulationState
 import com.charles.jurysim.data.model.TrialPhase
 import com.charles.jurysim.data.model.VoteChoice
 import com.charles.jurysim.data.llm.LlmEngine
+import com.charles.jurysim.data.local.TrialSnapshot
 import com.charles.jurysim.data.repository.CaseHistoryRepository
 import com.charles.jurysim.data.repository.PreferencesRepository
 import com.charles.jurysim.util.CaseFactory
@@ -41,12 +42,22 @@ class SimulationViewModel(
     private val _state = MutableStateFlow(SimulationState())
     val state: StateFlow<SimulationState> = _state.asStateFlow()
 
+    private val _restoreComplete = MutableStateFlow(false)
+
+    /**
+     * True once the saved-trial restore check has run. The navigation
+     * guards wait for this before treating an empty state as "no case
+     * in progress" â€” otherwise a process recreated mid-trial would
+     * bounce to Home before the snapshot has a chance to land.
+     */
+    val restoreComplete: StateFlow<Boolean> = _restoreComplete.asStateFlow()
+
     private var voirDireQuestionCount = 0
     private var lastFailedOperation: (suspend () -> Unit)? = null
 
     /**
      * App-side charge selection (shuffle-bag over the allowlist). The
-     * charge is chosen here — never by the model — so consecutive cases
+     * charge is chosen here â€” never by the model â€” so consecutive cases
      * actually vary instead of repeating the model's modal case.
      */
     private val chargeDeck = CaseFactory.ChargeDeck(PromptTemplates.ALLOWED_CHARGES)
@@ -61,7 +72,7 @@ class SimulationViewModel(
      * restored onto a simulation screen backed by a FRESH ViewModel with
      * an empty state; IntroScreen re-calls [initialize] in that case, and
      * this flag keeps that self-heal from double-generating during the
-     * normal Home → Intro flow.
+     * normal Home â†’ Intro flow.
      */
     @Volatile private var caseRequested = false
 
@@ -72,7 +83,7 @@ class SimulationViewModel(
      * Jurors whose stance has been re-assessed at least once this
      * deliberation. A juror who never speaks is never a "speaker" in a
      * generated reply, so without this tracking they would vote their
-     * initial leaning in every round no matter what was argued — one
+     * initial leaning in every round no matter what was argued â€” one
      * silent juror single-handedly blocked unanimity in testing.
      * collectVotes() runs a catch-up assessment for anyone missing here
      * before votes are cast.
@@ -92,6 +103,85 @@ class SimulationViewModel(
                 _state.value = _state.value.copy(ttsEnabled = enabled)
             }
         }
+        viewModelScope.launch {
+            restoreSnapshot()
+            persistSnapshots()
+        }
+    }
+
+    /**
+     * Reloads an in-progress trial saved by [persistSnapshots] before
+     * the process died (force-stop, or the system killing the app
+     * behind a full-screen ad). Before this existed, a process death
+     * during deliberation lost the whole trial: the navigation guards
+     * found an empty state and bounced the user to Home, and the case
+     * never even reached Case History. With the snapshot, the restored
+     * back stack lands back in the same phase â€” including mid-
+     * deliberation â€” with juror stances and conversations intact.
+     */
+    private suspend fun restoreSnapshot() {
+        try {
+            val json = preferencesRepository.loadTrialSnapshot()
+            if (json != null && !caseRequested && _state.value.caseTitle.isBlank()) {
+                val snapshot = TrialSnapshot.decode(json)
+                if (snapshot != null && snapshot.state.caseTitle.isNotBlank()) {
+                    jurorProfile = preferencesRepository.getJurorProfile()
+                    trialMessages = snapshot.trialMessages
+                    spokenJurorIds.addAll(snapshot.spokenJurorIds)
+                    assessedJurorIds.addAll(snapshot.assessedJurorIds)
+                    quietAssessmentCursor = snapshot.quietAssessmentCursor
+                    voirDireQuestionCount = snapshot.voirDireQuestionCount
+                    if (snapshot.state.judgeName.isNotBlank()) {
+                        judgeProfile = JudgeProfile(
+                            name = snapshot.state.judgeName,
+                            gender = snapshot.state.judgeGender,
+                            voiceSeed = snapshot.state.judgeVoiceSeed
+                        )
+                    }
+                    _state.value = snapshot.state
+                    caseRequested = true
+                }
+            }
+        } catch (e: Exception) {
+            // A corrupt snapshot must never block a fresh start.
+        } finally {
+            _restoreComplete.value = true
+        }
+    }
+
+    /**
+     * Saves the in-progress trial after every state change so
+     * [restoreSnapshot] can rebuild it after process death. Transient
+     * fields are normalized on save: a kill mid-generation restores to
+     * a stable, non-loading state the player can continue, and a kill
+     * mid-vote restores with no ballot pending (the round is simply
+     * voted again). The snapshot is cleared once a verdict is reached
+     * â€” from then on Case History is the record â€” and whenever there
+     * is no live case.
+     */
+    private suspend fun persistSnapshots() {
+        _state.collect { state ->
+            val live = state.caseTitle.isNotBlank() &&
+                state.currentPhase != TrialPhase.VERDICT
+            if (live) {
+                val snapshot = TrialSnapshot(
+                    state = state.copy(
+                        isLoading = false,
+                        error = null,
+                        isVotingPhase = false,
+                        awaitingUserVote = false
+                    ),
+                    spokenJurorIds = spokenJurorIds.toList(),
+                    assessedJurorIds = assessedJurorIds.toList(),
+                    quietAssessmentCursor = quietAssessmentCursor,
+                    voirDireQuestionCount = voirDireQuestionCount,
+                    trialMessages = trialMessages
+                )
+                preferencesRepository.saveTrialSnapshot(TrialSnapshot.encode(snapshot))
+            } else {
+                preferencesRepository.saveTrialSnapshot(null)
+            }
+        }
     }
 
     /**
@@ -101,7 +191,7 @@ class SimulationViewModel(
      *    engine also carries the same rules as its system instruction).
      * 2. Runs the raw output through [ContentFilter.sanitize] so slurs
      *    and strong profanity can never reach the UI, case history, or
-     *    TTS — even if the model ignores its instructions.
+     *    TTS â€” even if the model ignores its instructions.
      */
     private suspend fun generateChecked(prompt: String): Result<String> {
         // Final safety net: no prompt may ever approach the model's
@@ -119,7 +209,7 @@ class SimulationViewModel(
 
     /**
      * Renders a message list as a token-budgeted conversation history
-     * (recent turns in full, older turns as a condensed digest — see
+     * (recent turns in full, older turns as a condensed digest â€” see
      * ConversationContext).
      */
     private fun historyText(
@@ -924,8 +1014,8 @@ class SimulationViewModel(
 
     /**
      * After a group deliberation exchange, re-assess the jurors who spoke
-     * in the generated reply — they are the ones reacting to the player's
-     * argument — against the FULL exchange (the player's argument plus
+     * in the generated reply â€” they are the ones reacting to the player's
+     * argument â€” against the FULL exchange (the player's argument plus
      * everything the room said back, so concessions by other jurors can
      * move a speaker too).
      *
@@ -960,6 +1050,9 @@ class SimulationViewModel(
     // Start voting process
     fun startVoting() {
         viewModelScope.launch {
+            // A ballot from the previous collection is still waiting for
+            // the player â€” never stack a second round on top of it.
+            if (_state.value.awaitingUserVote) return@launch
             _state.value = _state.value.copy(
                 isVotingPhase = true,
                 currentVotingRound = _state.value.currentVotingRound + 1,
@@ -1000,50 +1093,64 @@ class SimulationViewModel(
         }
 
         for (juror in _state.value.aiJurors) {
-            val oneToOne = _state.value.jurorConversations[juror.id]
-                ?.let { conversation ->
-                    historyText(conversation, HISTORY_TOKENS_VOTE_ONE_TO_ONE) {
-                        if (it.isUser) "You" else juror.name
+            // The tracked stance is the source of truth. Once persuasion
+            // has moved a juror decisively, their vote follows the stance
+            // they hold NOW â€” including concessions made in 1-to-1 chat â€”
+            // instead of being re-derived by the model from personality,
+            // bias and their initial leaning, which is what left holdouts
+            // voting their first impression in every round and made
+            // unanimous verdicts unreachable. Only a genuinely undecided
+            // juror's vote is role-played by the model.
+            val stanceVote = StanceEngine.voteForScore(juror.stanceScore)
+            if (stanceVote != null) {
+                votes[juror.id] = stanceVote
+            } else {
+                val oneToOne = _state.value.jurorConversations[juror.id]
+                    ?.let { conversation ->
+                        historyText(conversation, HISTORY_TOKENS_VOTE_ONE_TO_ONE) {
+                            if (it.isUser) "You" else juror.name
+                        }
                     }
-                }
-                ?.takeIf { it.isNotBlank() }
-                ?: "None — you have not spoken privately with the user."
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "None â€” you have not spoken privately with the user."
 
-            val prompt = PromptTemplates.jurorVote(
-                jurorName = juror.name,
-                jurorPersonality = juror.personality,
-                jurorHiddenBias = juror.hiddenBias,
-                stanceScore = juror.stanceScore,
-                stanceNote = juror.stanceNote,
-                previousVote = juror.currentVote?.name,
-                caseDescription = _state.value.caseDescription,
-                defendantName = _state.value.defendantName,
-                charges = _state.value.charges,
-                deliberationSummary = deliberationSummary,
-                oneToOneSummary = oneToOne,
-                votingRound = _state.value.currentVotingRound
-            )
+                val prompt = PromptTemplates.jurorVote(
+                    jurorName = juror.name,
+                    jurorPersonality = juror.personality,
+                    jurorHiddenBias = juror.hiddenBias,
+                    stanceScore = juror.stanceScore,
+                    stanceNote = juror.stanceNote,
+                    previousVote = juror.currentVote?.name,
+                    caseDescription = _state.value.caseDescription,
+                    defendantName = _state.value.defendantName,
+                    charges = _state.value.charges,
+                    deliberationSummary = deliberationSummary,
+                    oneToOneSummary = oneToOne,
+                    votingRound = _state.value.currentVotingRound
+                )
 
-            val result = generateChecked(prompt)
-            result.onSuccess { response ->
-                val vote = if (response.contains("VOTE: GUILTY", ignoreCase = true) &&
-                              !response.contains("NOT_GUILTY", ignoreCase = true) &&
-                              !response.contains("NOT GUILTY", ignoreCase = true)) {
-                    VoteChoice.GUILTY
-                } else {
-                    VoteChoice.NOT_GUILTY
-                }
-                votes[juror.id] = vote
-            }.onFailure {
-                // Fall back to the juror's tracked stance, then their
-                // initial leaning, if the vote generation fails.
-                votes[juror.id] = when {
-                    juror.stanceScore >= 10 -> VoteChoice.GUILTY
-                    juror.stanceScore <= -10 -> VoteChoice.NOT_GUILTY
-                    else -> when (juror.initialLeaning) {
-                        JurorLeaning.LEANING_GUILTY -> VoteChoice.GUILTY
-                        JurorLeaning.LEANING_NOT_GUILTY -> VoteChoice.NOT_GUILTY
-                        JurorLeaning.UNDECIDED -> if (Math.random() > 0.5) VoteChoice.GUILTY else VoteChoice.NOT_GUILTY
+                val result = generateChecked(prompt)
+                result.onSuccess { response ->
+                    val vote = if (response.contains("VOTE: GUILTY", ignoreCase = true) &&
+                                  !response.contains("NOT_GUILTY", ignoreCase = true) &&
+                                  !response.contains("NOT GUILTY", ignoreCase = true)) {
+                        VoteChoice.GUILTY
+                    } else {
+                        VoteChoice.NOT_GUILTY
+                    }
+                    votes[juror.id] = vote
+                }.onFailure {
+                    // Fall back to the direction of the juror's tracked
+                    // stance, then their initial leaning, if the vote
+                    // generation fails for an undecided juror.
+                    votes[juror.id] = when {
+                        juror.stanceScore > 0 -> VoteChoice.GUILTY
+                        juror.stanceScore < 0 -> VoteChoice.NOT_GUILTY
+                        else -> when (juror.initialLeaning) {
+                            JurorLeaning.LEANING_GUILTY -> VoteChoice.GUILTY
+                            JurorLeaning.LEANING_NOT_GUILTY -> VoteChoice.NOT_GUILTY
+                            JurorLeaning.UNDECIDED -> if (Math.random() > 0.5) VoteChoice.GUILTY else VoteChoice.NOT_GUILTY
+                        }
                     }
                 }
             }
@@ -1065,20 +1172,23 @@ class SimulationViewModel(
             }
         }
 
-        // Add user's vote (we'll ask them separately)
+        // The AI votes are in, but the round is NOT resolved yet: the
+        // player's own ballot is part of the round, so the verdict is
+        // only checked in submitUserVote() once they have cast it. This
+        // matters most in the final round â€” resolving here declared a
+        // mistrial before the player ever saw the ballot dialog.
         _state.value = _state.value.copy(
             lastVoteResults = votes,
-            isLoading = false
+            isLoading = false,
+            awaitingUserVote = true
         )
-
-        checkVerdictResult(votes)
     }
 
     fun submitUserVote(vote: VoteChoice) {
         val updatedVotes = _state.value.lastVoteResults.toMutableMap()
         updatedVotes[0] = vote // User is juror 0
 
-        _state.value = _state.value.copy(lastVoteResults = updatedVotes)
+        _state.value = _state.value.copy(lastVoteResults = updatedVotes, awaitingUserVote = false)
         checkVerdictResult(updatedVotes)
     }
 
@@ -1364,8 +1474,8 @@ class SimulationViewModel(
         /**
          * Estimated-token budgets for the history rendered into each
          * prompt surface (see ConversationContext). Each leaves room for
-         * that template's fixed text — juror roster, case facts, format
-         * instructions — inside ConversationContext.MAX_PROMPT_BODY_TOKENS,
+         * that template's fixed text â€” juror roster, case facts, format
+         * instructions â€” inside ConversationContext.MAX_PROMPT_BODY_TOKENS,
          * and generateChecked's fitPrompt net catches anything left over.
          */
         const val HISTORY_TOKENS_DELIBERATION = 1500

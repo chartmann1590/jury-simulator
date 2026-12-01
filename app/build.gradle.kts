@@ -190,4 +190,8 @@ dependencies {
 
     // Unit tests
     testImplementation("junit:junit:4.13.2")
+    // The trial-snapshot codec uses org.json, which is stubbed in the
+    // Android jar used by local unit tests; the real jar shadows it so
+    // the codec's round-trip tests can run on the JVM.
+    testImplementation("org.json:json:20240303")
 }

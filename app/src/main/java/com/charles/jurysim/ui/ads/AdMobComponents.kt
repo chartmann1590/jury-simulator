@@ -91,6 +91,21 @@ fun GlobalBannerAd(modifier: Modifier = Modifier) {
 }
 
 class InterstitialAdController(private val context: Context) {
+
+    companion object {
+        /** Minimum gap between two interstitial impressions. */
+        const val MIN_INTERVAL_MS = 180_000L
+
+        /**
+         * Set by chat surfaces while the player is composing (keyboard
+         * visible or text in the input). While true, no interstitial is
+         * shown — a full-screen ad must never land on top of a chat
+         * send. Static because the controller is owned by the nav graph
+         * while the composing state lives in the chat screen.
+         */
+        @Volatile
+        var chatComposing: Boolean = false
+    }
     private var interstitialAd: InterstitialAd? = null
     private var lastShownAtMs: Long = 0L
 
@@ -114,7 +129,9 @@ class InterstitialAdController(private val context: Context) {
     }
 
     fun maybeShowDuringCase() {
-        val cooldownElapsed = System.currentTimeMillis() - lastShownAtMs > 60_000
+        // Never interrupt a player who is composing a chat message.
+        if (chatComposing) return
+        val cooldownElapsed = System.currentTimeMillis() - lastShownAtMs > MIN_INTERVAL_MS
         if (!cooldownElapsed) return
         val shouldShow = Random.nextFloat() < 0.30f
         if (shouldShow) {

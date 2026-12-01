@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,6 +28,7 @@ import com.charles.jurysim.data.model.Message
 import com.charles.jurysim.data.model.TrialPhase
 import com.charles.jurysim.data.model.VoteChoice
 import com.charles.jurysim.ui.audio.ChatTtsPlayer
+import com.charles.jurysim.ui.ads.InterstitialAdController
 import com.charles.jurysim.ui.adaptive.AdaptiveCenteredContent
 import com.charles.jurysim.ui.components.ChatBubble
 import com.charles.jurysim.ui.components.LoadingIndicator
@@ -146,6 +148,26 @@ fun DeliberationScreen(
         if (state.currentPhase == TrialPhase.VERDICT) {
             onVerdictReady()
         }
+    }
+
+    // The ballot is driven by the ViewModel: once the AI votes are
+    // collected, the round waits for the player's own vote — in every
+    // round, including the last — before anything is resolved.
+    LaunchedEffect(state.awaitingUserVote) {
+        if (state.awaitingUserVote) {
+            showVotingDialog = true
+        }
+    }
+
+    // While the player is composing a chat message (text in the box or
+    // the keyboard up), no interstitial may interrupt: a full-screen ad
+    // landing mid-send used to eat the message entirely.
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    LaunchedEffect(userInput, imeVisible) {
+        InterstitialAdController.chatComposing = userInput.isNotBlank() || imeVisible
+    }
+    DisposableEffect(Unit) {
+        onDispose { InterstitialAdController.chatComposing = false }
     }
 
     // Voting Dialog
@@ -334,11 +356,17 @@ fun DeliberationScreen(
                 ) {
                     Button(
                         onClick = {
-                            viewModel.startVoting()
-                            showVotingDialog = true
+                            if (state.awaitingUserVote) {
+                                // A ballot is already waiting (the dialog
+                                // was dismissed) — reopen it instead of
+                                // starting a new round.
+                                showVotingDialog = true
+                            } else {
+                                viewModel.startVoting()
+                            }
                         },
                         modifier = Modifier.weight(1f),
-                        enabled = !state.isLoading && !state.isVotingPhase,
+                        enabled = !state.isLoading && (!state.isVotingPhase || state.awaitingUserVote),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary
                         )

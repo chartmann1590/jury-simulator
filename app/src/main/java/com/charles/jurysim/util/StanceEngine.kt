@@ -62,6 +62,26 @@ object StanceEngine {
         else -> JurorLeaning.UNDECIDED
     }
 
+    /** Score at or beyond which a juror's tracked stance decides their vote. */
+    const val VOTE_THRESHOLD = 25
+
+    /**
+     * The vote a juror's CURRENT tracked stance dictates, or null when
+     * the juror is genuinely undecided (|score| < [VOTE_THRESHOLD]) and
+     * the vote must be role-played by the model instead. This makes
+     * persuasion binding: before it existed, every vote was generated
+     * from personality, bias and initial leaning, so a juror who had
+     * conceded in 1-to-1 chat still voted their first impression and
+     * unanimous verdicts were unreachable. Once the stance tracker
+     * (fed by those chats) moves a juror past the threshold, their
+     * vote follows the stance they actually hold.
+     */
+    fun voteForScore(score: Int): VoteChoice? = when {
+        score >= VOTE_THRESHOLD -> VoteChoice.GUILTY
+        score <= -VOTE_THRESHOLD -> VoteChoice.NOT_GUILTY
+        else -> null
+    }
+
     private val stanceLine = Regex("""STANCE:\s*(-?\d+)""")
 
     /**
