@@ -25,6 +25,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.charles.jurysim.review.ReviewPrompter
+import com.charles.jurysim.util.MarkdownText
 import com.charles.jurysim.ui.adaptive.AdaptiveCenteredContent
 import com.charles.jurysim.ui.components.LoadingIndicator
 import com.charles.jurysim.ui.components.PhaseIndicator
@@ -253,7 +254,7 @@ fun VerdictScreen(
                                 }
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    text = lastMessage.content,
+                                    text = MarkdownText.strip(lastMessage.content),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )

@@ -28,6 +28,10 @@ data class SimulationState(
     val currentVotingRound: Int = 0,
     val maxVotingRounds: Int = 5,
     val isVotingPhase: Boolean = false,
+    // True once the AI votes for a round are collected and the round is
+    // waiting on the player's own ballot; the verdict is only resolved
+    // after the player votes (see SimulationViewModel.submitUserVote).
+    val awaitingUserVote: Boolean = false,
     val isMistrial: Boolean = false,
     val lastVoteResults: Map<Int, VoteChoice> = emptyMap(),
     // Deliberation messages by juror for individual chat

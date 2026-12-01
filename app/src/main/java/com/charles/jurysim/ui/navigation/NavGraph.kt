@@ -76,6 +76,9 @@ fun JurySimNavGraph(
     // Collected as Compose state (not .value reads) so the restore
     // guards below can re-evaluate when the simulation state changes.
     val simState by simulationViewModel.state.collectAsState()
+    // Guards below must not treat an empty state as "no case" until the
+    // saved-trial restore has had its chance to run (process death).
+    val restoreDone by simulationViewModel.restoreComplete.collectAsState()
     val historyViewModel = remember { HistoryViewModel(caseHistoryRepository) }
     val interstitialAdController = remember { InterstitialAdController(context) }
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -191,7 +194,7 @@ fun JurySimNavGraph(
         }
 
         composable(Screen.VoirDire.route) {
-            if (simState.caseTitle.isBlank() &&
+            if (restoreDone && simState.caseTitle.isBlank() &&
                 simState.currentPhase == TrialPhase.SETUP &&
                 !simState.isLoading
             ) {
@@ -216,7 +219,7 @@ fun JurySimNavGraph(
         }
 
         composable(Screen.JurySelected.route) {
-            if (simState.caseTitle.isBlank() &&
+            if (restoreDone && simState.caseTitle.isBlank() &&
                 simState.currentPhase == TrialPhase.SETUP &&
                 !simState.isLoading
             ) {
@@ -226,7 +229,7 @@ fun JurySimNavGraph(
                 return@composable
             }
 
-            if (!simulationViewModel.state.value.isJurySelected) {
+            if (restoreDone && !simulationViewModel.state.value.isJurySelected) {
                 navController.navigate(Screen.VoirDire.route) {
                     popUpTo(Screen.VoirDire.route) { inclusive = false }
                 }
@@ -244,7 +247,7 @@ fun JurySimNavGraph(
         }
 
         composable(Screen.JuryDismissed.route) {
-            if (simState.caseTitle.isBlank() &&
+            if (restoreDone && simState.caseTitle.isBlank() &&
                 simState.currentPhase == TrialPhase.SETUP &&
                 !simState.isLoading
             ) {
@@ -254,7 +257,7 @@ fun JurySimNavGraph(
                 return@composable
             }
 
-            if (!simulationViewModel.state.value.isJuryDismissed) {
+            if (restoreDone && !simulationViewModel.state.value.isJuryDismissed) {
                 navController.navigate(Screen.VoirDire.route) {
                     popUpTo(Screen.VoirDire.route) { inclusive = false }
                 }
@@ -273,7 +276,7 @@ fun JurySimNavGraph(
         }
 
         composable(Screen.Trial.route) {
-            if (simState.caseTitle.isBlank() &&
+            if (restoreDone && simState.caseTitle.isBlank() &&
                 simState.currentPhase == TrialPhase.SETUP &&
                 !simState.isLoading
             ) {
@@ -283,7 +286,7 @@ fun JurySimNavGraph(
                 return@composable
             }
 
-            if (!simulationViewModel.state.value.isJurySelected || simulationViewModel.state.value.isCaseClosed) {
+            if (restoreDone && (!simulationViewModel.state.value.isJurySelected || simulationViewModel.state.value.isCaseClosed)) {
                 navController.navigate(
                     if (simulationViewModel.state.value.isJuryDismissed) Screen.JuryDismissed.route else Screen.VoirDire.route
                 ) {
@@ -302,7 +305,7 @@ fun JurySimNavGraph(
         }
 
         composable(Screen.Deliberation.route) {
-            if (simState.caseTitle.isBlank() &&
+            if (restoreDone && simState.caseTitle.isBlank() &&
                 simState.currentPhase == TrialPhase.SETUP &&
                 !simState.isLoading
             ) {
@@ -312,7 +315,7 @@ fun JurySimNavGraph(
                 return@composable
             }
 
-            if (!simulationViewModel.state.value.isJurySelected || simulationViewModel.state.value.isCaseClosed) {
+            if (restoreDone && (!simulationViewModel.state.value.isJurySelected || simulationViewModel.state.value.isCaseClosed)) {
                 navController.navigate(
                     if (simulationViewModel.state.value.isJuryDismissed) Screen.JuryDismissed.route else Screen.VoirDire.route
                 ) {
@@ -330,7 +333,7 @@ fun JurySimNavGraph(
         }
 
         composable(Screen.Verdict.route) {
-            if (simState.caseTitle.isBlank() &&
+            if (restoreDone && simState.caseTitle.isBlank() &&
                 simState.currentPhase == TrialPhase.SETUP &&
                 !simState.isLoading
             ) {
@@ -340,7 +343,7 @@ fun JurySimNavGraph(
                 return@composable
             }
 
-            if (!simulationViewModel.state.value.isJurySelected || simulationViewModel.state.value.isCaseClosed) {
+            if (restoreDone && (!simulationViewModel.state.value.isJurySelected || simulationViewModel.state.value.isCaseClosed)) {
                 navController.navigate(
                     if (simulationViewModel.state.value.isJuryDismissed) Screen.JuryDismissed.route else Screen.VoirDire.route
                 ) {
