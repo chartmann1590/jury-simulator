@@ -239,9 +239,23 @@ fun JurySimNavGraph(
             JurySelectionResultScreen(
                 reason = simulationViewModel.state.value.juryAcceptanceReason,
                 onContinue = {
-                    simulationViewModel.generateAIJurors()
-                    simulationViewModel.startOpeningStatements()
-                    navController.navigate(Screen.Trial.route)
+                    // A trial restored after process death may already be
+                    // mid-trial, in deliberation, or finished. Re-entering
+                    // from this screen must resume it where it left off,
+                    // never restart it.
+                    when (simulationViewModel.state.value.currentPhase) {
+                        TrialPhase.DELIBERATION -> navController.navigate(Screen.Deliberation.route)
+                        TrialPhase.VERDICT -> navController.navigate(Screen.Verdict.route)
+                        TrialPhase.OPENING_STATEMENTS,
+                        TrialPhase.WITNESS_TESTIMONY,
+                        TrialPhase.EVIDENCE_PRESENTATION,
+                        TrialPhase.CLOSING_ARGUMENTS -> navController.navigate(Screen.Trial.route)
+                        else -> {
+                            simulationViewModel.generateAIJurors()
+                            simulationViewModel.startOpeningStatements()
+                            navController.navigate(Screen.Trial.route)
+                        }
+                    }
                 }
             )
         }
