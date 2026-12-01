@@ -28,7 +28,9 @@ object MarkdownText {
         out = out.replace(italic) { it.groupValues[2] }
         out = out.replace(heading, "")
         out = out.replace(blockquote, "")
-        // Stray asterisks left over from unbalanced markup.
+        // Stray asterisks left over from unbalanced markup; a spaced
+        // pair collapses to a single space so no double gap remains.
+        out = out.replace(" ** ", " ")
         out = out.replace("**", "").replace("*", "")
         return out.trim()
     }
