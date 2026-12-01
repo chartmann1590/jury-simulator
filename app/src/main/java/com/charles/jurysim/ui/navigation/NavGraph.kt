@@ -187,8 +187,28 @@ fun JurySimNavGraph(
             IntroScreen(
                 viewModel = simulationViewModel,
                 onContinue = {
-                    simulationViewModel.startVoirDire()
-                    navController.navigate(Screen.VoirDire.route)
+                    // A trial restored after process death resumes where it
+                    // left off. startVoirDire() wipes the conversation and
+                    // resets the phase, so only a fresh case takes that path.
+                    when (simulationViewModel.state.value.currentPhase) {
+                        TrialPhase.DELIBERATION -> navController.navigate(Screen.Deliberation.route)
+                        TrialPhase.VERDICT -> navController.navigate(Screen.Verdict.route)
+                        TrialPhase.OPENING_STATEMENTS,
+                        TrialPhase.WITNESS_TESTIMONY,
+                        TrialPhase.EVIDENCE_PRESENTATION,
+                        TrialPhase.CLOSING_ARGUMENTS -> navController.navigate(Screen.Trial.route)
+                        TrialPhase.VOIR_DIRE -> navController.navigate(
+                            if (simulationViewModel.state.value.isJurySelected) {
+                                Screen.JurySelected.route
+                            } else {
+                                Screen.VoirDire.route
+                            }
+                        )
+                        else -> {
+                            simulationViewModel.startVoirDire()
+                            navController.navigate(Screen.VoirDire.route)
+                        }
+                    }
                 }
             )
         }
