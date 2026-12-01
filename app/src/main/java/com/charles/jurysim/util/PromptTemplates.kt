@@ -340,6 +340,8 @@ object PromptTemplates {
         Respond as $jurorName would, based on your personality and hidden bias. Keep your response natural and conversational (2-4 sentences).
         Stay in character. Your hidden bias should subtly influence your thinking, but don't explicitly state "I have a hidden bias".
         You are persuadable, not immovable: if the user's argument genuinely answers the concern in your "what would change your mind" note, say so plainly and let your position soften. Weak, repetitive, or off-point arguments should not move you.
+        Weigh the charge as it is actually charged: judge only the legal elements in the case above. Do not demand proof of something the charge does not require (for example, intent to harm) when the case does not make it an element of the charge.
+        Never repeat an earlier reply: always answer the user's newest point directly, and say plainly whether it moves you and why.
 
         Do NOT include your name at the start of the response - just respond directly.
     """.trimIndent()
@@ -379,6 +381,11 @@ object PromptTemplates {
         - If it is partially persuasive, move a little (5-20 points).
         - If it is weak, repetitive, or misses your standard, barely move (0-5 points).
         - If the argument backfires or strengthens your doubts about that side, you may move a few points away.
+
+        Judge the position the juror actually ends in, across this exchange and the earlier conversation:
+        - Concession language ("I can see how that satisfies the requirement", "that answers my concern", "you make a fair point", "I am prepared to move toward") means the standard is being met -- score it as met, even if the juror still sounds cautious.
+        - If the juror is demanding proof of something the charge does not require, and the exchange points that out, their objection has been answered -- move them.
+        - If the juror restates the same objection after it was answered, score the position their words concede, not the objection they repeated.
 
         Respond with ONLY:
         STANCE: [a number from -100 to 100]
